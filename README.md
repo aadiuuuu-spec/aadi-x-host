@@ -10,7 +10,7 @@ Private owner-only hosting control panel. Built with Next.js, TypeScript and Tai
 - ZIP intake into a newly created private GitHub repository.
 - ZIP path validation, size/file-count limits, and secret/build-folder exclusions.
 - Framework manifest detection API.
-- Vercel Git project creation and repeat deployment API adapter.
+- Railway GraphQL runtime deployment adapter for GitHub-backed persistent services.\n- ZIP imports automatically request a Railway deployment after creating the private GitHub repository.
 - Health endpoint and deployment history API.
 
 ## Required environment variables
