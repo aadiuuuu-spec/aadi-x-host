@@ -8,7 +8,7 @@ Aadi X Host is designed to connect to **your own hosting infrastructure**. It do
 
 - This repository contains the control panel, GitHub source import, ZIP intake and project configuration experience.
 - Your background hosting platform will provide isolated builds, persistent processes, networking, storage and runtime telemetry.
-- The runtime adapter will be implemented after the hosting API and authentication contract are supplied.
+- The server-side runtime adapter is implemented against the contract in `docs/runtime-api.md`. It remains inactive until you provide your own API URL and token.
 
 ## Dashboard features
 
