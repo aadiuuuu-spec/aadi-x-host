@@ -80,3 +80,5 @@ button:disabled{cursor:not-allowed}
 @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
 @media(max-width:1023px){.sidebar{position:fixed}.hero-visual{display:none}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
+
+.status-live{border:1px solid rgba(52,211,153,.2);background:rgba(52,211,153,.07);color:#6ee7b7}
