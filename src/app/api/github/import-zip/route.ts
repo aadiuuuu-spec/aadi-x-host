@@ -55,18 +55,20 @@ export async function POST(request:NextRequest) {
   const base=(file.name.replace(/\.zip$/i,"").toLowerCase().replace(/[^a-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,70)||"imported-project");
   let repository:GitHubRepo|null=null;
   try {
-    repository=await github<GitHubRepo>(token,"/user/repos","POST",{name:base,private:true,auto_init:true,description:"Imported by Aadi X Host"});
-    const branch=repository.default_branch||"main";
-    const ref=await github<GitHubRef>(token,`/repos/${repository.full_name}/git/ref/heads/${branch}`);
+    const createdRepository=await github<GitHubRepo>(token,"/user/repos","POST",{name:base,private:true,auto_init:true,description:"Imported by Aadi X Host"});
+    repository=createdRepository;
+    const fullName=createdRepository.full_name;
+    const branch=createdRepository.default_branch||"main";
+    const ref=await github<GitHubRef>(token,`/repos/${fullName}/git/ref/heads/${branch}`);
     const parent=ref.object.sha;
-    const commit=await github<GitHubCommit>(token,`/repos/${repository.full_name}/git/commits/${parent}`);
+    const commit=await github<GitHubCommit>(token,`/repos/${fullName}/git/commits/${parent}`);
     const blobs=await parallel(safe,5,async item=>{
-      const blob=await github<GitHubBlob>(token,`/repos/${repository.full_name}/git/blobs`,"POST",{content:Buffer.from(item.bytes).toString("base64"),encoding:"base64"});
+      const blob=await github<GitHubBlob>(token,`/repos/${fullName}/git/blobs`,"POST",{content:Buffer.from(item.bytes).toString("base64"),encoding:"base64"});
       return {path:item.path,mode:"100644",type:"blob",sha:blob.sha};
     });
-    const tree=await github<GitHubTree>(token,`/repos/${repository.full_name}/git/trees`,"POST",{base_tree:commit.tree.sha,tree:blobs});
-    const nextCommit=await github<GitHubCommit>(token,`/repos/${repository.full_name}/git/commits`,"POST",{message:"Import project ZIP via Aadi X Host",tree:tree.sha,parents:[parent]});
-    await github(token,`/repos/${repository.full_name}/git/refs/heads/${branch}`,"PATCH",{sha:nextCommit.sha});
+    const tree=await github<GitHubTree>(token,`/repos/${fullName}/git/trees`,"POST",{base_tree:commit.tree.sha,tree:blobs});
+    const nextCommit=await github<GitHubCommit>(token,`/repos/${fullName}/git/commits`,"POST",{message:"Import project ZIP via Aadi X Host",tree:tree.sha,parents:[parent]});
+    await github(token,`/repos/${fullName}/git/refs/heads/${branch}`,"PATCH",{sha:nextCommit.sha});
     return NextResponse.json({ok:true,repository:{fullName:repository.full_name,name:repository.name,private:repository.private,url:repository.html_url,defaultBranch:branch},uploaded:safe.length,commit:nextCommit.sha});
   } catch(error) {
     const message=error instanceof Error?error.message:"ZIP import failed.";
