@@ -43,9 +43,9 @@ npm run dev
 
 ## ZIP import limits
 
-- 20 MB compressed upload
-- 50 MB expanded content
-- 100 files maximum
+- 4 MB compressed upload
+- 10 MB expanded content
+- 50 files maximum
 - Rejects path traversal, dot-env files, private keys, credentials files, dependency folders, and build output folders
 - Creates a private GitHub repository; does not run uploaded scripts
 
