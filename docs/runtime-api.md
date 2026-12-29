@@ -8,7 +8,7 @@ The browser talks only to the Aadi X Host application. The Aadi X Host server ca
 
 The runtime API should use HTTPS and a versioned base path, for example:
 
-\`https://host-api.example.com/v1\`
+`https://host-api.example.com/v1`
 
 Recommended authentication: bearer token or signed service-to-service requests, with rotation and revocation support. Scope credentials to the Aadi X Host control plane. Configure the dashboard with server-only `RUNTIME_API_URL` and `RUNTIME_API_TOKEN` environment variables. The browser never receives the runtime token. For private GitHub repositories, the dashboard forwards the connected owner's GitHub OAuth token in the `X-Source-GitHub-Token` header only during `POST /apps`; the runtime must use it only for the initial clone and must never persist or log it. A GitHub App installation token is preferable for a production multi-user product.
 
@@ -17,7 +17,7 @@ Recommended authentication: bearer token or signed service-to-service requests, 
 - JSON request and response bodies.
 - Stable application, deployment and log identifiers.
 - Idempotency key support for create/deploy/restart requests.
-- Consistent error format: \`{ "error": { "code": "...", "message": "..." } }\`.
+- Consistent error format: `{ "error": { "code": "...", "message": "..." } }`.
 - Tenant/owner authorization on every resource operation.
 - Pagination for app lists, deployments and logs.
 - Asynchronous deployment jobs with a pollable status or event stream.
@@ -27,29 +27,29 @@ Recommended authentication: bearer token or signed service-to-service requests, 
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | \`/health\` | Control-plane health and API version |
-| GET | \`/capabilities\` | Runtime types, limits and supported features |
-| POST | \`/apps\` | Create an application from source metadata |
-| GET | \`/apps\` | List applications |
-| GET | \`/apps/{appId}\` | Read application configuration and state |
-| PATCH | \`/apps/{appId}\` | Update app configuration |
-| DELETE | \`/apps/{appId}\` | Delete an application |
-| POST | \`/apps/{appId}/deployments\` | Queue a deployment |
-| GET | \`/apps/{appId}/deployments\` | List deployment history |
-| GET | \`/deployments/{deploymentId}\` | Read build/deploy state |
-| GET | \`/deployments/{deploymentId}/logs\` | Read build logs |
-| GET | \`/apps/{appId}/logs\` | Read runtime logs |
-| POST | \`/apps/{appId}/start\` | Start the app |
-| POST | \`/apps/{appId}/stop\` | Stop the app |
-| POST | \`/apps/{appId}/restart\` | Restart the app |
-| GET | \`/apps/{appId}/metrics\` | Read CPU, memory, disk and uptime |
-| GET | \`/apps/{appId}/domains\` | List app domains |
-| POST | \`/apps/{appId}/domains\` | Attach a domain |
-| DELETE | \`/apps/{appId}/domains/{domainId}\` | Remove a domain |
+| GET | `/health` | Control-plane health and API version |
+| GET | `/capabilities` | Runtime types, limits and supported features |
+| POST | `/apps` | Create an application from source metadata |
+| GET | `/apps` | List applications |
+| GET | `/apps/{appId}` | Read application configuration and state |
+| PATCH | `/apps/{appId}` | Update app configuration |
+| DELETE | `/apps/{appId}` | Delete an application |
+| POST | `/apps/{appId}/deployments` | Queue a deployment |
+| GET | `/apps/{appId}/deployments` | List deployment history |
+| GET | `/deployments/{deploymentId}` | Read build/deploy state |
+| GET | `/deployments/{deploymentId}/logs` | Read build logs |
+| GET | `/apps/{appId}/logs` | Read runtime logs |
+| POST | `/apps/{appId}/start` | Start the app |
+| POST | `/apps/{appId}/stop` | Stop the app |
+| POST | `/apps/{appId}/restart` | Restart the app |
+| GET | `/apps/{appId}/metrics` | Read CPU, memory, disk and uptime |
+| GET | `/apps/{appId}/domains` | List app domains |
+| POST | `/apps/{appId}/domains` | Attach a domain |
+| DELETE | `/apps/{appId}/domains/{domainId}` | Remove a domain |
 
 ## Suggested app creation payload
 
-\`\`\`json
+```json
 {
   "name": "sample-worker",
   "source": {
@@ -71,7 +71,7 @@ Recommended authentication: bearer token or signed service-to-service requests, 
     "diskMb": 1024
   }
 }
-\`\`\`
+```
 
 The create-app response must include an application identifier, for example `{ "app": { "id": "app_123", "status": "created" } }`. The create-deployment response must include a deployment identifier, for example `{ "deployment": { "id": "dep_123", "status": "queued" } }`. The dashboard uses the returned `app.id` to patch settings and request later deployments. The runtime should support `runtime: "auto"` by inspecting repository manifests and selecting Python, Node.js or static hosting; it should also accept explicit runtime values. For ZIP imports, Aadi X Host first creates a private GitHub repository and then passes the repository source to the runtime. If the runtime accepts direct archives, it must validate archive paths and unpack into an isolated workspace.
 
@@ -79,9 +79,9 @@ Environment values must be encrypted at rest, masked in responses and logs, and 
 
 ## Suggested deployment lifecycle
 
-\`queued → preparing → building → deploying → running\`
+`queued → preparing → building → deploying → running`
 
-Terminal outcomes: \`failed\`, \`cancelled\`. Include timestamps, a failure code and a deployment log reference. Do not report \`running\` until a health check confirms the process is healthy.
+Terminal outcomes: `failed`, `cancelled`. Include timestamps, a failure code and a deployment log reference. Do not report `running` until a health check confirms the process is healthy.
 
 ## Required isolation and safety
 
