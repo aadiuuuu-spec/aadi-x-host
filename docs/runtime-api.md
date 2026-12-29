@@ -47,6 +47,18 @@ Recommended authentication: bearer token or signed service-to-service requests, 
 | POST | `/apps/{appId}/domains` | Attach a domain |
 | DELETE | `/apps/{appId}/domains/{domainId}` | Remove a domain |
 
+## Response shapes used by the dashboard
+
+- `GET /health`: HTTP 200 JSON such as `{ "ok": true, "service": "your-runtime", "version": "v1" }`.
+- `GET /apps`: `{ "apps": [{ "id": "app_123", "name": "sample-worker", "status": "running", "runtime": "python", "publicUrl": "https://..." }] }`.
+- `POST /apps`: `{ "app": { "id": "app_123", "status": "created" } }`.
+- `PATCH /apps/{appId}`: HTTP 200 JSON confirming the update.
+- `GET /apps/{appId}/deployments`: `{ "deployments": [{ "id": "dep_123", "status": "running", "createdAt": "ISO-8601", "url": "https://..." }] }`.
+- `POST /apps/{appId}/deployments`: `{ "deployment": { "id": "dep_123", "status": "queued" } }`.
+- `GET /apps/{appId}/logs`: `{ "logs": ["line one", "line two"] }` (or structured log objects).
+- `start`, `stop` and `restart` return HTTP 2xx only after accepting the requested operation.
+
+The runtime must return non-2xx responses with a JSON `error` field when an operation fails. Do not return success until the operation is accepted.
 ## Suggested app creation payload
 
 ```json
