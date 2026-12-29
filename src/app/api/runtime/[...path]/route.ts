@@ -37,7 +37,7 @@ async function proxy(request: NextRequest, context: Context) {
     return NextResponse.json({ error: "Unsupported runtime API operation." }, { status: 404 });
   }
 
-  const target = new URL(`${upstream.toString().replace(/\\/$/, "")}/${path.map(encodeURIComponent).join("/")}`);
+  const target = new URL(`${upstream.toString().replace(/\/$/, "")}/${path.map(encodeURIComponent).join("/")}`);
   request.nextUrl.searchParams.forEach((value, key) => target.searchParams.append(key, value));
 
   const headers = new Headers({
