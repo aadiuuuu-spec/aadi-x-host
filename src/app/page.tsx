@@ -69,8 +69,29 @@ export default function Home(){
     }catch{}
   }
   async function refreshRuntime(){
-    try{const r=await fetch("/api/runtime/health",{cache:"no-store"});setRuntimeConnected(r.ok);setRuntimeUrl(r.ok?"Connected · server-side API":"Not configured / offline");}
+    try{const r=await fetch("/api/runtime/health",{cache:"no-store"});setRuntimeConnected(r.ok);setRuntimeUrl(r.ok?"Connected · server-side API":"Not configured / offline");if(r.ok)void loadRuntimeData();}
     catch{setRuntimeConnected(false);setRuntimeUrl("Not configured / offline");}
+  }
+  async function loadRuntimeData(){
+    try{
+      const response=await fetch("/api/runtime/apps",{cache:"no-store"});
+      if(!response.ok)throw new Error("Could not load runtime apps");
+      const data=await response.json();
+      const apps:RuntimeApp[]=Array.isArray(data.apps)?data.apps:[];
+      setRuntimeApps(apps);
+      const all=await Promise.all(apps.map(async app=>{
+        const r=await fetch("/api/runtime/apps/"+encodeURIComponent(app.id)+"/deployments",{cache:"no-store"});
+        if(!r.ok)return [];
+        const d=await r.json();
+        return (Array.isArray(d.deployments)?d.deployments:[]).map((item:Record<string,unknown>)=>({
+          id:String(item.id||"unknown"),appId:app.id,appName:app.name,
+          status:typeof item.status==="string"?item.status:"unknown",
+          createdAt:typeof item.createdAt==="string"?item.createdAt:undefined,
+          url:typeof item.url==="string"?item.url:undefined
+        }));
+      }));
+      setRuntimeDeployments(all.flat());
+    }catch{setRuntimeApps([]);setRuntimeDeployments([]);}
   }
   async function loadRepos(){
     setLoading(true);setError("");
