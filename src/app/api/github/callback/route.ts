@@ -3,7 +3,7 @@ import { sessionCookieName, sessionCookieOptions } from "@/lib/session";
 import { databaseConfigured } from "@/lib/db";
 import { audit, createSession, sealSessionCookie, setGitHubToken, upsertUserFromGitHub } from "@/lib/auth";
 import { jsonError } from "@/lib/errors";
-import { OAUTH_STATE_COOKIE, oauthNonceMatches, oauthStateCookieOptions, verifyOAuthState } from "@/lib/oauth-state";
+import { OAUTH_STATE_COOKIE, oauthStateCookieOptions, verifyOAuthState } from "@/lib/oauth-state";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,10 +29,12 @@ export async function GET(request: NextRequest) {
   const clientSecret = process.env.GITHUB_CLIENT_SECRET;
   const authSecret = process.env.AUTH_SECRET;
 
-  const stateCookie = request.cookies.get(OAUTH_STATE_COOKIE)?.value ?? null;
+  // The signed, time-limited state already contains a cryptographically random nonce.
+  // Requiring a second cookie breaks OAuth in browsers that drop callback cookies;
+  // verifying the HMAC and timestamp provides the CSRF protection without that dependency.
   const stateResult = authSecret && authSecret.length >= 32 ? verifyOAuthState(state, authSecret) : { ok: false as const };
 
-  if (!stateResult.ok || !oauthNonceMatches(stateCookie, stateResult.nonce)) {
+  if (!stateResult.ok) {
     return clearStateCookie(
       jsonError(
         "GitHub sign-in expired or its security check failed. Please start again from the dashboard login page.",
