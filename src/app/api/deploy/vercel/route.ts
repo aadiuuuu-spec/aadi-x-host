@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getGitHubToken } from "@/lib/session";
 export const dynamic = "force-dynamic";
+type VercelProject = { id:string; name:string; link?:{repo?:string} };
+type VercelDeployment = { id:string; url?:string; readyState?:string; uid:string; state:string; createdAt:number; target?:string };
+type DeploymentList = { deployments?: VercelDeployment[] };
 function slug(value:string){return value.toLowerCase().replace(/[^a-z0-9-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,52)||"project";}
-async function api(path:string,method="GET",body?:unknown){
+async function api<T extends Record<string, unknown> = Record<string, unknown>>(path:string,method="GET",body?:unknown):Promise<T>{
  const token=process.env.VERCEL_TOKEN;
  if(!token) throw new Error("VERCEL_TOKEN is not configured on the server.");
  const url=new URL(`https://api.vercel.com${path}`);
@@ -10,7 +13,7 @@ async function api(path:string,method="GET",body?:unknown){
  const response=await fetch(url,{method,headers:{Authorization:`Bearer ${token}`,Accept:"application/json","Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,cache:"no-store"});
  const data=await response.json().catch(()=>({}));
  if(!response.ok) throw new Error(data.error?.message||data.message||`Vercel API returned ${response.status}`);
- return data;
+ return data as T;
 }
 async function authorizedRepo(fullName:string,token:string){
  const response=await fetch(`https://api.github.com/repos/${fullName}`,{headers:{Authorization:`Bearer ${token}`,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"},cache:"no-store"});
@@ -27,16 +30,16 @@ export async function POST(request:NextRequest){
  try{
   const repo=await authorizedRepo(fullName,githubToken);
   const name=slug(repo.name);
-  let project:any=null,created=false;
-  try{ project=await api(`/v9/projects/${encodeURIComponent(name)}`); }
+  let project:VercelProject|null=null,created=false;
+  try{ project=await api<VercelProject>(`/v9/projects/${encodeURIComponent(name)}`); }
   catch{ project=null; }
   if(project && project.link?.repo && project.link.repo.toLowerCase()!==repo.name.toLowerCase()) return NextResponse.json({error:`A Vercel project named ${name} already exists but is linked to another repository. Rename the repository or project before retrying.`},{status:409});
   if(!project){
-   project=await api("/v11/projects","POST",{name,gitRepository:{type:"github",repo:repo.full_name},...(body?.framework?{framework:body.framework}:{}),...(body?.rootDirectory?{rootDirectory:body.rootDirectory}:{})});
+   project=await api<VercelProject>("/v11/projects","POST",{name,gitRepository:{type:"github",repo:repo.full_name},...(body?.framework?{framework:body.framework}:{}),...(body?.rootDirectory?{rootDirectory:body.rootDirectory}:{})});
    created=true;
   }
   if(!created){
-   const deployment=await api("/v13/deployments","POST",{name,target:"production",gitSource:{type:"github",repoId:String(repo.id),ref:repo.default_branch}});
+   const deployment=await api<VercelDeployment>("/v13/deployments","POST",{name,target:"production",gitSource:{type:"github",repoId:String(repo.id),ref:repo.default_branch}});
    return NextResponse.json({ok:true,created:false,project:{id:project.id,name:project.name},deployment:{id:deployment.id,url:deployment.url,state:deployment.readyState||"QUEUED"},dashboardUrl:`https://vercel.com/${process.env.VERCEL_TEAM_SLUG||"dashboard"}/${name}`});
   }
   return NextResponse.json({ok:true,created:true,project:{id:project.id,name:project.name},deployment:{state:"CREATED",message:"Vercel Git integration should start the first production build."},dashboardUrl:`https://vercel.com/dashboard`});
@@ -52,8 +55,8 @@ export async function GET(request:NextRequest){
  const name=request.nextUrl.searchParams.get("project");
  if(!name || !/^[a-z0-9-]{1,52}$/.test(name)) return NextResponse.json({error:"Provide a valid Vercel project name."},{status:400});
  try{
-  const project=await api(`/v9/projects/${encodeURIComponent(name)}`);
-  const result=await api(`/v6/deployments?projectId=${encodeURIComponent(project.id)}&limit=20`);
-  return NextResponse.json({project:{id:project.id,name:project.name},deployments:(result.deployments||[]).map((d:any)=>({id:d.uid,url:d.url,state:d.state,createdAt:d.createdAt,target:d.target}))});
+  const project=await api<VercelProject>(`/v9/projects/${encodeURIComponent(name)}`);
+  const result=await api<DeploymentList>(`/v6/deployments?projectId=${encodeURIComponent(project.id)}&limit=20`);
+  return NextResponse.json({project:{id:project.id,name:project.name},deployments:(result.deployments||[]).map((d)=>({id:d.uid,url:d.url,state:d.state,createdAt:d.createdAt,target:d.target}))});
  }catch(error){return NextResponse.json({error:error instanceof Error?error.message:"Could not load deployments."},{status:400});}
 }
