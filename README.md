@@ -1,24 +1,65 @@
 # Aadi X Host
 
-Personal deployment dashboard foundation built with Next.js, TypeScript and Tailwind CSS.
+Private owner-only hosting control panel. Built with Next.js, TypeScript and Tailwind CSS.
+
+## Features in this foundation
+
+- Owner-only gate restricted to GitHub account `aadiuuuu-spec`.
+- GitHub OAuth with encrypted HttpOnly session cookie.
+- Private/public repository listing and import into the dashboard.
+- ZIP intake into a newly created private GitHub repository.
+- ZIP path validation, size/file-count limits, and secret/build-folder exclusions.
+- Framework manifest detection API.
+- Vercel Git project creation and repeat deployment API adapter.
+- Health endpoint and deployment history API.
+
+## Required environment variables
+
+Set these in Vercel Project → Settings → Environment Variables. Never commit real values.
+
+| Key | Purpose |
+| --- | --- |
+| `GITHUB_CLIENT_ID` | GitHub OAuth App client ID |
+| `GITHUB_CLIENT_SECRET` | GitHub OAuth App client secret |
+| `AUTH_SECRET` | Random secret, at least 32 characters, used for AES-GCM session encryption |
+| `VERCEL_TOKEN` | Optional Vercel API token for project deployment actions |
+| `VERCEL_TEAM_ID` | Vercel team scope (already documented in `.env.example`) |
+
+### GitHub OAuth App
+
+Create an OAuth App in GitHub Developer Settings with:
+- Homepage URL: `https://aadi-x-host-aadi-d894.vercel.app`
+- Authorization callback URL: `https://aadi-x-host-aadi-d894.vercel.app/api/github/callback`
+
+Only the GitHub login `aadiuuuu-spec` is authorized by the middleware.
 
 ## Local development
 
 ```bash
 npm install
+cp .env.example .env.local
 npm run dev
 ```
 
-Open http://localhost:3000.
+## ZIP import limits
 
-## Current status
+- 20 MB compressed upload
+- 50 MB expanded content
+- 100 files maximum
+- Rejects path traversal, dot-env files, private keys, credentials files, dependency folders, and build output folders
+- Creates a private GitHub repository; does not run uploaded scripts
 
-The initial dashboard UI is scaffolded. GitHub OAuth, secure ZIP ingestion, provider adapters, persistent project storage, deployment execution, logs, and health monitoring are not connected yet. UI labels do not imply live deployment functionality.
+## Deployment support and honest limitations
 
-## Architecture principles
+- Vercel Git deployment adapter supports Git-linked website projects. The Vercel GitHub App must have access to each repository.
+- The Vercel API token is optional at build time but required for the Deploy action.
+- Vercel is not a general-purpose always-on worker host. Long-running Telegram/music bots need a worker-capable provider and may not fit free-tier quotas.
+- Project list is currently browser-local. Persistent multi-device project storage, environment-variable editor, provider logs, and ZIP-to-provider isolated builds require a database/build service connection.
+- The app does not claim that a project is deployed until a provider reports a deployment result.
 
-- Keep provider credentials server-side and encrypt stored secrets.
-- Never execute untrusted ZIP build scripts inside the dashboard control plane.
-- Import ZIP sources into isolated build infrastructure before deployment.
-- Detect framework and runtime from repository manifests, then require confirmation for ambiguous start commands.
-- Free provider tiers have quotas and may sleep or pause; always-on workers are not guaranteed to be free.
+## Security
+
+- OAuth tokens are stored in an encrypted, HttpOnly, Secure-in-production cookie.
+- Only the owner account can pass the middleware gate.
+- Provider credentials are read only on the server.
+- Untrusted ZIP contents are never executed by the dashboard.
