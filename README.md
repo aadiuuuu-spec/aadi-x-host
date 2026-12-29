@@ -1,65 +1,91 @@
 # Aadi X Host
 
-Private owner-only hosting control panel. Built with Next.js, TypeScript and Tailwind CSS.
+A private owner-only hosting control center built with Next.js, TypeScript and Tailwind CSS.
 
-## Features in this foundation
+## Product direction
 
-- Owner-only gate restricted to GitHub account `aadiuuuu-spec`.
+Aadi X Host is designed to connect to **your own hosting infrastructure**. It does not require Render, Railway, Koyeb or another third-party application host. The web dashboard and the runtime engine are separate systems:
+
+- This repository contains the control panel, GitHub source import, ZIP intake and project configuration experience.
+- Your background hosting platform will provide isolated builds, persistent processes, networking, storage and runtime telemetry.
+- The runtime adapter will be implemented after the hosting API and authentication contract are supplied.
+
+## Dashboard features
+
+- Owner-only access restricted to GitHub account \`aadiuuuu-spec\`.
 - GitHub OAuth with encrypted HttpOnly session cookie.
-- Private/public repository listing and import into the dashboard.
+- Private/public repository browsing and import.
 - ZIP intake into a newly created private GitHub repository.
-- ZIP path validation, size/file-count limits, and secret/build-folder exclusions.
-- Framework manifest detection API.
-- Vercel Git project creation and repeat deployment API adapter.
-- Health endpoint and deployment history API.
+- ZIP path validation, upload limits and secret/build-folder exclusions.
+- Responsive workspace with animated overview, projects, deployments, activity, runtime and settings screens.
+- Project build settings and environment-variable editor UI.
+- Runtime API setup panel and an explicit API contract.
+- Honest pending states: the UI does not invent deployments, uptime, resource usage or successful runtime actions.
+
+## Runtime integration
+
+Read [docs/runtime-api.md](docs/runtime-api.md) for the proposed contract. The runtime connection is intentionally not marked connected until the actual API and authentication method are implemented and verified.
+
+Required backend capabilities:
+
+- Isolated container/sandbox per application.
+- Python and Node.js build/runtime support.
+- Persistent background processes and restart policies.
+- Build and runtime logs.
+- Port allocation, reverse proxy, HTTPS and domains.
+- Persistent volumes and per-app resource limits.
+- CPU, memory, disk and health metrics.
+- Server-side authentication and tenant isolation.
+
+Do not execute uploaded source inside the Next.js web process. Treat all uploaded code as untrusted.
 
 ## Required environment variables
 
-Set these in Vercel Project → Settings → Environment Variables. Never commit real values.
+Set these in the deployment environment. Never commit real values.
 
 | Key | Purpose |
 | --- | --- |
-| `GITHUB_CLIENT_ID` | GitHub OAuth App client ID |
-| `GITHUB_CLIENT_SECRET` | GitHub OAuth App client secret |
-| `AUTH_SECRET` | Random secret, at least 32 characters, used for AES-GCM session encryption |
-| `VERCEL_TOKEN` | Optional Vercel API token for project deployment actions |
-| `VERCEL_TEAM_ID` | Vercel team scope (already documented in `.env.example`) |
+| \`GITHUB_CLIENT_ID\` | GitHub OAuth App client ID |
+| \`GITHUB_CLIENT_SECRET\` | GitHub OAuth App client secret |
+| \`AUTH_SECRET\` | Random secret, at least 32 characters, used for session encryption |
+
+The legacy Vercel adapter route remains in the codebase for compatibility, but the new dashboard does not call it. It is not the Aadi X Host runtime engine.
 
 ### GitHub OAuth App
 
-Create an OAuth App in GitHub Developer Settings with:
-- Homepage URL: `https://aadi-x-host-aadi-d894.vercel.app`
-- Authorization callback URL: `https://aadi-x-host-aadi-d894.vercel.app/api/github/callback`
+- Homepage URL: \`https://aadi-x-host-aadi-d894.vercel.app\`
+- Authorization callback URL: \`https://aadi-x-host-aadi-d894.vercel.app/api/github/callback\`
 
-Only the GitHub login `aadiuuuu-spec` is authorized by the middleware.
+Only the GitHub login \`aadiuuuu-spec\` is authorized by the middleware.
 
 ## Local development
 
-```bash
+\`\`\`bash
 npm install
 cp .env.example .env.local
 npm run dev
-```
+\`\`\`
 
 ## ZIP import limits
 
 - 4 MB compressed upload
 - 10 MB expanded content
 - 50 files maximum
-- Rejects path traversal, dot-env files, private keys, credentials files, dependency folders, and build output folders
-- Creates a private GitHub repository; does not run uploaded scripts
+- Rejects path traversal, dotenv files, private keys, credential files, dependency folders and build output folders
+- Creates a private GitHub repository; it does not execute uploaded scripts
 
-## Deployment support and honest limitations
+## Current limitations
 
-- Vercel Git deployment adapter supports Git-linked website projects. The Vercel GitHub App must have access to each repository.
-- The Vercel API token is optional at build time but required for the Deploy action.
-- Vercel is not a general-purpose always-on worker host. Long-running Telegram/music bots need a worker-capable provider and may not fit free-tier quotas.
-- Project list is currently browser-local. Persistent multi-device project storage, environment-variable editor, provider logs, and ZIP-to-provider isolated builds require a database/build service connection.
-- The app does not claim that a project is deployed until a provider reports a deployment result.
+- Project metadata is stored in the current browser; persistent multi-device history requires a database.
+- Runtime deployment, live logs, restart/stop, domains and metrics require your hosting API.
+- Build settings and environment-variable values are currently draft UI state and are not sent to a host.
+- The runtime endpoint field is a placeholder until a secure server-side adapter is implemented.
+- The dashboard does not claim that an app is deployed until your runtime reports the result.
 
 ## Security
 
 - OAuth tokens are stored in an encrypted, HttpOnly, Secure-in-production cookie.
 - Only the owner account can pass the middleware gate.
-- Provider credentials are read only on the server.
-- Untrusted ZIP contents are never executed by the dashboard.
+- Provider/runtime credentials must remain server-side.
+- Uploaded ZIP contents are validated and never executed by the dashboard.
+- Runtime workloads must be isolated from each other and from the control panel.
