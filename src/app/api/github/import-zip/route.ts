@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { unzipSync } from "fflate";
-import { getGitHubToken } from "@/lib/session";
+import { getGitHubToken, isApiError, requireUser } from "@/lib/auth";
+import { jsonError } from "@/lib/errors";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -20,10 +21,15 @@ function cleanPath(path:string) {
   if (/^\.env/i.test(base) || /^(id_rsa|id_ed25519|credentials\.(json|yml|yaml)|secrets?\..*)$/i.test(base) || /\.(pem|key|p12|pfx|keystore)$/i.test(base) || [".npmrc",".pypirc"].includes(base)) return null;
   return p;
 }
+class GitHubApiError extends Error {
+  status: number;
+  constructor(message:string,status:number){super(message);this.status=status;}
+}
 async function github<T>(token:string,path:string,method="GET",body?:unknown):Promise<T>{
-  const response=await fetch(`https://api.github.com${path}`,{method,headers:{Authorization:`Bearer ${token}`,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,cache:"no-store"});
+  const base=(process.env.GITHUB_API_BASE||"https://api.github.com").replace(/\/+$/,"");
+  const response=await fetch(`${base}${path}`,{method,headers:{Authorization:`Bearer ${token}`,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,cache:"no-store"});
   const data=await response.json().catch(()=>({}));
-  if(!response.ok) throw new Error(data.message||`GitHub API returned ${response.status}`);
+  if(!response.ok) throw new GitHubApiError(data.message||`GitHub API returned ${response.status}`,response.status);
   return data as T;
 }
 async function parallel<T,R>(items:T[],limit:number,fn:(item:T)=>Promise<R>):Promise<R[]>{
@@ -32,8 +38,10 @@ async function parallel<T,R>(items:T[],limit:number,fn:(item:T)=>Promise<R>):Pro
   await Promise.all(workers);return out;
 }
 export async function POST(request:NextRequest) {
-  const token=await getGitHubToken();
-  if(!token) return NextResponse.json({error:"Connect GitHub first."},{status:401});
+  const user=await requireUser();
+  if(isApiError(user)) return user;
+  const token=await getGitHubToken(user.id);
+  if(!token) return jsonError("Connect GitHub first.",401);
   const form=await request.formData();
   const file=form.get("file");
   if(!(file instanceof File)) return NextResponse.json({error:"Choose a ZIP archive."},{status:400});
@@ -72,6 +80,8 @@ export async function POST(request:NextRequest) {
     return NextResponse.json({ok:true,repository:{fullName:repository.full_name,name:repository.name,private:repository.private,url:repository.html_url,defaultBranch:branch},uploaded:safe.length,commit:nextCommit.sha});
   } catch(error) {
     const message=error instanceof Error?error.message:"ZIP import failed.";
-    return NextResponse.json({error:repository?.full_name?`Repository ${repository.full_name} was created, but source import failed: ${message}`:message,repository:repository?.full_name||null},{status:502});
+    const githubStatus=error instanceof GitHubApiError?error.status:0;
+    const status=githubStatus===422?409:502;
+    return NextResponse.json({error:repository?.full_name?`Repository ${repository.full_name} was created, but source import failed: ${message}`:message,repository:repository?.full_name||null},{status});
   }
 }

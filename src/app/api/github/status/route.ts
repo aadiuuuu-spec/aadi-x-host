@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
-import { cookies } from "next/headers";
-import { getGitHubToken, unseal } from "@/lib/session";
+import { githubConnected, isApiError, requireUser } from "@/lib/auth";
+
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
 export async function GET() {
-  const token = await getGitHubToken();
-  if (!token) return NextResponse.json({ connected: false });
-  const jar = await cookies();
-  const raw = jar.get("aadi_host_session")?.value;
-  const session = raw ? unseal(raw) as { login?: string } | null : null;
-  return NextResponse.json({ connected: true, login: session?.login || "" });
+  const user = await requireUser();
+  if (isApiError(user)) return user;
+  const connected = await githubConnected(user.id);
+  return NextResponse.json({ connected, login: user.login, avatarUrl: user.avatarUrl });
 }

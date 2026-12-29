@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getGitHubToken } from "@/lib/session";
+import { getGitHubToken, isApiError, requireUser } from "@/lib/auth";
+import { jsonError } from "@/lib/errors";
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 type VercelProject = { id:string; name:string; link?:{repo?:string} };
 type VercelDeployment = { id:string; url?:string; readyState?:string; uid:string; state:string; createdAt:number; target?:string };
@@ -21,8 +23,10 @@ async function authorizedRepo(fullName:string,token:string){
  return await response.json() as {id:number;full_name:string;name:string;default_branch:string;private:boolean;html_url:string};
 }
 export async function POST(request:NextRequest){
- const githubToken=await getGitHubToken();
- if(!githubToken) return NextResponse.json({error:"Owner GitHub session required."},{status:401});
+ const user=await requireUser();
+ if(isApiError(user)) return user;
+ const githubToken=await getGitHubToken(user.id);
+ if(!githubToken) return jsonError("Connect GitHub first.",401);
  const body=await request.json().catch(()=>null) as {repository?:string;framework?:string;rootDirectory?:string}|null;
  const fullName=body?.repository||"";
  if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fullName)) return NextResponse.json({error:"Use a GitHub repository in owner/name format."},{status:400});
@@ -51,7 +55,9 @@ export async function POST(request:NextRequest){
  }
 }
 export async function GET(request:NextRequest){
- if(!await getGitHubToken()) return NextResponse.json({error:"Owner GitHub session required."},{status:401});
+ const user=await requireUser();
+ if(isApiError(user)) return user;
+ if(!await getGitHubToken(user.id)) return jsonError("Connect GitHub first.",401);
  const name=request.nextUrl.searchParams.get("project");
  if(!name || !/^[a-z0-9-]{1,52}$/.test(name)) return NextResponse.json({error:"Provide a valid Vercel project name."},{status:400});
  try{

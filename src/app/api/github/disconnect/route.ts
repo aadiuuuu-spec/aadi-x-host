@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
-import { sessionCookieName } from "@/lib/session";
+import { audit, deleteGitHubConnection, isApiError, requireUser } from "@/lib/auth";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
 export async function POST() {
-  const response = NextResponse.json({ ok: true });
-  response.cookies.delete(sessionCookieName);
-  return response;
+  const user = await requireUser();
+  if (isApiError(user)) return user;
+  await deleteGitHubConnection(user.id);
+  await audit(user.id, "github.disconnected", "user", user.id);
+  return NextResponse.json({ ok: true });
 }

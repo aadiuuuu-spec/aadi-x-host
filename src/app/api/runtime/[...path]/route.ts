@@ -1,5 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getGitHubToken } from "@/lib/session";
+import { audit, getGitHubToken, isApiError, requireUser } from "@/lib/auth";
+import { query } from "@/lib/db";
+import { jsonError, messageOf } from "@/lib/errors";
+import { recordDeployment, runtimeDeploymentId, syncDeployment } from "@/lib/deployments";
+import { loadEnvForProject, replaceEnvVars, validateEnvMap } from "@/lib/projects";
+import { ownedAppIds, ownedDeployment, ownedProjectByApp } from "@/lib/ownership";
+import {
+  callRuntime,
+  hostedRuntimeEnabled,
+  isPlainObject,
+  runtimeConfig,
+  runtimeErrorResponse,
+  scrubLogsPayload,
+  scrubSecrets,
+  scrubSecretsInText,
+} from "@/lib/runtime";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,11 +25,16 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 function allowed(method: string, parts: string[]) {
   const p = parts.join("/");
-  if (p === "health" || p === "capabilities" || p === "apps") return method === "GET" || (p === "apps" && method === "POST");
+  if (p === "health" || p === "capabilities") return method === "GET";
+  if (p === "apps") return method === "GET";
   if (/^apps\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(p)) return ["GET", "PATCH", "DELETE"].includes(method);
   if (/^apps\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/deployments$/.test(p)) return ["GET", "POST"].includes(method);
   if (/^apps\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/(start|stop|restart)$/.test(p)) return method === "POST";
-  if (/^apps\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/(logs|metrics|domains)$/.test(p)) return method === "GET" || (p.endsWith("/domains") && method === "POST");
+  if (/^apps\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/(logs|metrics|domains|env)$/.test(p)) {
+    if (p.endsWith("/env")) return ["GET", "PUT"].includes(method);
+    if (p.endsWith("/domains")) return ["GET", "POST"].includes(method);
+    return method === "GET";
+  }
   if (/^apps\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/domains\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(p)) return method === "DELETE";
   if (/^deployments\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(p)) return method === "GET";
   if (/^deployments\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\/logs$/.test(p)) return method === "GET";
@@ -22,63 +42,197 @@ function allowed(method: string, parts: string[]) {
 }
 
 async function proxy(request: NextRequest, context: Context) {
-  const base = process.env.RUNTIME_API_URL?.trim().replace(/\/+$/, "");
-  const token = process.env.RUNTIME_API_TOKEN;
-  if (!base || !token) return NextResponse.json({ error: "Your hosting backend is not configured yet. Add RUNTIME_API_URL and RUNTIME_API_TOKEN to the dashboard deployment environment." }, { status: 503 });
-
-  let upstream: URL;
-  try { upstream = new URL(base); } catch { return NextResponse.json({ error: "RUNTIME_API_URL is invalid." }, { status: 500 }); }
-  if (upstream.protocol !== "https:" && process.env.NODE_ENV === "production") {
-    return NextResponse.json({ error: "The hosting API must use HTTPS in production." }, { status: 500 });
-  }
+  const user = await requireUser();
+  if (isApiError(user)) return user;
+  if (!hostedRuntimeEnabled()) return jsonError("Hosting is not enabled yet.", 503);
+  if (!runtimeConfig()) return jsonError("Hosting backend is not configured yet.", 503);
 
   const { path = [] } = await context.params;
-  if (!path.length || path.some(part => !ID.test(part)) || !allowed(request.method, path)) {
-    return NextResponse.json({ error: "Unsupported runtime API operation." }, { status: 404 });
+  if (!path.length || path.some((part) => !ID.test(part))) {
+    return jsonError("Unsupported runtime API operation.", 404);
   }
+  const joined = path.join("/");
+  const method = request.method;
 
-  const target = new URL(`${upstream.toString().replace(/\/$/, "")}/${path.map(encodeURIComponent).join("/")}`);
-  request.nextUrl.searchParams.forEach((value, key) => target.searchParams.append(key, value));
+  if (joined === "apps" && method === "POST") {
+    return jsonError("Applications are created through your project's deploy endpoint.", 400);
+  }
+  if (!allowed(method, path)) return jsonError("Unsupported runtime API operation.", 404);
 
-  const headers = new Headers({
-    Accept: "application/json",
-    Authorization: `Bearer ${token}`,
-    "X-Request-Source": "aadi-x-host",
-  });
-  const contentType = request.headers.get("content-type");
-  if (contentType) headers.set("Content-Type", contentType);
+  // Tenant enforcement layer 1: the resource must belong to the session user.
+  const appId = path[0] === "apps" && path.length >= 2 ? path[1] : null;
+  const depId = path[0] === "deployments" ? path[1] : null;
+  const project = appId ? await ownedProjectByApp(user.id, appId) : null;
+  if (appId && !project) return jsonError("Application not found.", 404);
+  const deployment = depId ? await ownedDeployment(user.id, depId) : null;
+  if (depId && !deployment) return jsonError("Deployment not found.", 404);
 
-  const init: RequestInit = { method: request.method, headers, cache: "no-store", signal: AbortSignal.timeout(25_000) };
-  if (["POST", "PATCH"].includes(request.method)) {
+  let bodyJson: unknown;
+  if (["POST", "PATCH", "PUT"].includes(method)) {
     const raw = await request.text();
-    if (raw.length > 1024 * 1024) return NextResponse.json({ error: "Runtime request body exceeds 1 MB." }, { status: 413 });
-    init.body = raw;
+    if (raw.length > 1024 * 1024) return jsonError("Runtime request body exceeds 1 MB.", 413);
+    if (raw.length > 0) {
+      try {
+        bodyJson = JSON.parse(raw);
+      } catch {
+        return jsonError("Request body must be valid JSON.", 400);
+      }
+    } else {
+      bodyJson = {};
+    }
+    if (isPlainObject(bodyJson)) {
+      // Environment values are never accepted through PATCH or app creation.
+      if (method === "PATCH") delete bodyJson.environment;
+    }
   }
 
-  if (path.join("/") === "apps" && request.method === "POST") {
-    const githubToken = await getGitHubToken();
-    if (githubToken) headers.set("X-Source-GitHub-Token", githubToken);
+  let envReplacement: Record<string, string> | null = null;
+  if (method === "PUT" && /^apps\/[^/]+\/env$/.test(joined)) {
+    const candidate = isPlainObject(bodyJson) ? bodyJson.environment : undefined;
+    try {
+      envReplacement = validateEnvMap(candidate);
+    } catch (error) {
+      return jsonError(messageOf(error, "Invalid environment variables."), 400);
+    }
+    bodyJson = { environment: envReplacement };
   }
 
-  try {
-    const response = await fetch(target, init);
-    const body = await response.text();
-    return new NextResponse(body, {
-      status: response.status,
-      headers: {
-        "Content-Type": response.headers.get("content-type") || "application/json",
-        "Cache-Control": "no-store",
+  // Private repos need the user's clone token only on the deploy call. The
+  // runtime must never log or persist it.
+  let githubToken: string | undefined;
+  if (method === "POST" && /^apps\/[^/]+\/deployments$/.test(joined)) {
+    githubToken = (await getGitHubToken(user.id)) ?? undefined;
+  }
+
+  const rawKey = request.headers.get("idempotency-key");
+  const idempotencyKey = method === "POST" && rawKey && /^[A-Za-z0-9._:-]{8,128}$/.test(rawKey) ? rawKey : undefined;
+
+  const result = await callRuntime({
+    method,
+    path: path.map(encodeURIComponent).join("/"),
+    tenantId: user.id,
+    body: ["POST", "PATCH", "PUT"].includes(method) ? bodyJson : undefined,
+    query: request.nextUrl.searchParams,
+    idempotencyKey,
+    githubToken,
+  });
+
+  if (joined === "health") {
+    if (!result.ok) return runtimeErrorResponse(result, "Hosting backend is not healthy.");
+    const payload = isPlainObject(result.json) ? result.json : null;
+    if (!payload || payload.ok !== true) return jsonError("Hosting backend is not healthy yet.", 503);
+    return NextResponse.json(
+      {
+        ok: true,
+        service: typeof payload.service === "string" ? payload.service : "aadi-x-runtime",
+        version: typeof payload.version === "string" ? payload.version : "v1",
+        time: typeof payload.time === "string" ? payload.time : new Date().toISOString(),
       },
-    });
-  } catch (error) {
-    const message = error instanceof Error && error.name === "TimeoutError"
-      ? "The hosting API did not respond within 25 seconds."
-      : "Could not reach your hosting API. Check its URL, TLS certificate and network access.";
-    return NextResponse.json({ error: message }, { status: 502 });
+      { headers: { "Cache-Control": "no-store" } },
+    );
   }
+
+  if (!result.ok) return runtimeErrorResponse(result, "Hosting request failed.");
+
+  if (result.json === null && result.text) {
+    return new NextResponse(scrubSecretsInText(result.text), {
+      status: result.status,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  }
+
+  let payload: unknown = scrubSecrets(result.json);
+
+  // Log lines are a second redaction pass on top of the runtime's own scrubbing.
+  if (joined.endsWith("/logs")) {
+    const projectId = project?.id ?? deployment?.project_id;
+    let secrets: string[] = [];
+    if (projectId) {
+      try {
+        secrets = Object.values(await loadEnvForProject(projectId));
+      } catch {
+        secrets = [];
+      }
+    }
+    payload = scrubLogsPayload(payload, secrets);
+  }
+
+  // Tenant enforcement layer 2: list responses are filtered to owned apps.
+  if (joined === "apps" && method === "GET") {
+    const ownedIds = new Set(await ownedAppIds(user.id));
+    const list = isPlainObject(payload) && Array.isArray(payload.apps) ? payload.apps : [];
+    const filtered = list.filter(
+      (entry) => isPlainObject(entry) && typeof entry.id === "string" && ownedIds.has(entry.id),
+    );
+    payload = { ...(isPlainObject(payload) ? payload : {}), apps: filtered };
+  }
+
+  // Backfill deployment rows so /deployments/{id} ownership checks always resolve.
+  if (appId && project && method === "GET" && /\/deployments$/.test(joined) && isPlainObject(payload)) {
+    const listed = Array.isArray(payload.deployments) ? payload.deployments.slice(0, 100) : [];
+    for (const entry of listed) {
+      if (!isPlainObject(entry) || typeof entry.id !== "string") continue;
+      await recordDeployment(project.id, entry.id, { deployment: entry }).catch(() => null);
+    }
+  }
+
+  if (appId && project && method === "POST" && /^apps\/[^/]+\/deployments$/.test(joined)) {
+    const newDeploymentId = runtimeDeploymentId(payload);
+    if (newDeploymentId) {
+      const row = await recordDeployment(project.id, newDeploymentId, payload);
+      await audit(user.id, "project.deployment.queued", "deployment", row.id, {
+        projectId: project.id,
+        runtimeDeploymentId: newDeploymentId,
+      });
+    }
+  }
+
+  if (depId && method === "GET" && /^deployments\/[^/]+$/.test(joined)) {
+    await syncDeployment(depId, payload).catch(() => null);
+  }
+
+  if (appId && project && method === "DELETE" && joined === `apps/${appId}`) {
+    await query("update projects set runtime_app_id = null, updated_at = now() where id = $1 and owner_id = $2", [
+      project.id,
+      user.id,
+    ]);
+    await query("delete from deployments where project_id = $1", [project.id]);
+    await audit(user.id, "project.app.deleted", "project", project.id, { runtimeAppId: appId });
+  }
+
+  if (appId && project && method === "POST" && /\/(start|stop|restart)$/.test(joined)) {
+    await audit(user.id, "project.app.action", "project", project.id, {
+      runtimeAppId: appId,
+      action: path[2],
+    });
+  }
+
+  // Keep the database in sync when variables are written straight to the runtime.
+  if (envReplacement && project) {
+    await replaceEnvVars(project.id, envReplacement);
+    await audit(user.id, "project.env.updated", "project", project.id, {
+      keys: Object.keys(envReplacement).sort(),
+    });
+  }
+
+  if (result.status === 204 || payload === null || payload === undefined) {
+    return new NextResponse(null, { status: result.status, headers: { "Cache-Control": "no-store" } });
+  }
+  return NextResponse.json(payload, { status: result.status, headers: { "Cache-Control": "no-store" } });
 }
 
-export async function GET(request: NextRequest, context: Context) { return proxy(request, context); }
-export async function POST(request: NextRequest, context: Context) { return proxy(request, context); }
-export async function PATCH(request: NextRequest, context: Context) { return proxy(request, context); }
-export async function DELETE(request: NextRequest, context: Context) { return proxy(request, context); }
+export async function GET(request: NextRequest, context: Context) {
+  return proxy(request, context);
+}
+export async function POST(request: NextRequest, context: Context) {
+  return proxy(request, context);
+}
+export async function PATCH(request: NextRequest, context: Context) {
+  return proxy(request, context);
+}
+export async function PUT(request: NextRequest, context: Context) {
+  return proxy(request, context);
+}
+export async function DELETE(request: NextRequest, context: Context) {
+  return proxy(request, context);
+}
