@@ -9,11 +9,11 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function githubOAuthBase() {
-  return (process.env.GITHUB_OAUTH_BASE || "https://github.com").replace(/\\/+$/, "");
+  return (process.env.GITHUB_OAUTH_BASE || "https://github.com").replace(/\/+$/, "");
 }
 
 function githubApiBase() {
-  return (process.env.GITHUB_API_BASE || "https://api.github.com").replace(/\\/+$/, "");
+  return (process.env.GITHUB_API_BASE || "https://api.github.com").replace(/\/+$/, "");
 }
 
 function clearStateCookie(response: NextResponse) {
