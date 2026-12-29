@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 
 type Repo = { id:number; fullName:string; name:string; private:boolean; defaultBranch:string; url:string; updatedAt:string };
-type Project = { fullName:string; name:string; private:boolean; url:string; addedAt:number; defaultBranch?:string; runtime?:string; status?:string };
+type Project = { fullName:string; name:string; private:boolean; url:string; addedAt:number; defaultBranch?:string; runtime?:string; status?:string; runtimeAppId?:string };
 type Tab = "Overview" | "Projects" | "Deployments" | "Runtime" | "Activity" | "Settings";
 
 const nav: { label:Tab; icon: typeof LayoutDashboard }[] = [
@@ -39,6 +39,7 @@ export default function Home(){
   const [selected,setSelected]=useState<Project|null>(null);
   const [runtimeUrl,setRuntimeUrl]=useState("");
   const [runtimeConnected,setRuntimeConnected]=useState(false);
+  const [runtimeBusy,setRuntimeBusy]=useState(false);
   const [configTab,setConfigTab]=useState<"build"|"variables">("build");
   const [buildCommand,setBuildCommand]=useState("");
   const [startCommand,setStartCommand]=useState("");
@@ -49,10 +50,9 @@ export default function Home(){
     try{
       const saved=JSON.parse(localStorage.getItem("aadi-host-projects")||"[]") as Project[];
       setProjects(saved);
-      setRuntimeUrl(localStorage.getItem("aadi-host-runtime-url")||"");
-      setRuntimeConnected(localStorage.getItem("aadi-host-runtime-connected")==="true");
     }catch{}
     void refreshStatus();
+    void refreshRuntime();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
 
@@ -63,6 +63,10 @@ export default function Home(){
       setConnected(!!d.connected);setLogin(d.login||"");
       if(d.connected) void loadRepos();
     }catch{}
+  }
+  async function refreshRuntime(){
+    try{const r=await fetch("/api/runtime/health",{cache:"no-store"});setRuntimeConnected(r.ok);setRuntimeUrl(r.ok?"Connected · server-side API":"Not configured / offline");}
+    catch{setRuntimeConnected(false);setRuntimeUrl("Not configured / offline");}
   }
   async function loadRepos(){
     setLoading(true);setError("");
@@ -94,16 +98,51 @@ export default function Home(){
     finally{setZipBusy(false);}
   }
   function deploy(p:Project){
-    if(!runtimeConnected){setNotice("Connect your hosting backend in Runtime before starting deployments.");setTab("Runtime");return;}
-    setSelected(p);setNotice("Runtime connection is configured, but its deployment API contract still needs to be connected.");
+    if(!runtimeConnected){setNotice("Hosting API is not connected. Configure RUNTIME_API_URL and RUNTIME_API_TOKEN in Vercel first.");setTab("Runtime");return;}
+    setSelected(p);setConfigTab("build");setError("");
+    setBuildCommand("");setStartCommand("");setRootDirectory("/");
+    setVariables([{key:"",value:""}]);
   }
-  function saveRuntime(){
-    const value=runtimeUrl.trim().replace(/\/+$/,"");
-    if(!value){setError("Enter your hosting control API base URL.");return;}
-    try{new URL(value);}catch{setError("Enter a valid HTTPS URL for your hosting API.");return;}
-    setRuntimeUrl(value);localStorage.setItem("aadi-host-runtime-url",value);
-    setRuntimeConnected(false);localStorage.setItem("aadi-host-runtime-connected","false");
-    setError("");setNotice("API URL saved. Connection verification will be enabled after your backend health contract is provided.");
+  async function saveRuntime(){
+    setError("");setNotice("Checking your hosting API…");
+    await refreshRuntime();
+    const response=await fetch("/api/runtime/health",{cache:"no-store"});
+    if(response.ok){setNotice("Your hosting API is reachable.");setRuntimeConnected(true);}
+    else{const data=await response.json().catch(()=>({}));setError(data.error||"Hosting API is not reachable.");setRuntimeConnected(false);}
+  }
+  async function startDeployment(){
+    if(!selected||runtimeBusy)return;
+    setRuntimeBusy(true);setError("");
+    try{
+      const environment:Record<string,string>={};
+      for(const item of variables){
+        const key=item.key.trim();
+        if(!key&&!item.value)continue;
+        if(!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))throw new Error("Environment variable names must use letters, numbers and underscores, and cannot start with a number.");
+        if(Object.prototype.hasOwnProperty.call(environment,key))throw new Error("Duplicate environment variable: "+key);
+        environment[key]=item.value;
+      }
+      let appId=selected.runtimeAppId;
+      if(!appId){
+        const created=await fetch("/api/runtime/apps",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+          name:selected.name,
+          source:{type:"github",repository:selected.fullName,branch:selected.defaultBranch||"main"},
+          runtime:"auto",rootDirectory:rootDirectory.trim()||"/",
+          buildCommand:buildCommand.trim(),startCommand:startCommand.trim(),environment
+        })});
+        const data=await created.json().catch(()=>({}));
+        if(!created.ok)throw new Error(data.error||"Could not create runtime application.");
+        appId=data.app?.id||data.id||data.appId;
+        if(!appId)throw new Error("Runtime created the app but did not return app.id. Check your runtime API response.");
+      }
+      const launched=await fetch("/api/runtime/apps/"+encodeURIComponent(appId)+"/deployments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({})});
+      const deployment=await launched.json().catch(()=>({}));
+      if(!launched.ok)throw new Error(deployment.error||"Runtime could not queue the deployment.");
+      const next=projects.map(p=>p.fullName===selected.fullName?{...p,runtimeAppId:appId,status:"Deploy queued"}:p);
+      saveProjects(next);setSelected(null);
+      setNotice("Deployment queued for "+selected.fullName+". Runtime deployment ID: "+(deployment.deployment?.id||deployment.id||"created")+".");
+    }catch(e){setError(e instanceof Error?e.message:"Deployment request failed.");}
+    finally{setRuntimeBusy(false);}
   }
   const filtered=useMemo(()=>repos.filter(r=>r.fullName.toLowerCase().includes(query.toLowerCase())),[repos,query]);
   const stats=[
@@ -178,7 +217,7 @@ export default function Home(){
 
           {tab==="Deployments"&&<PageSection title="Deployments" subtitle="Build history, release status and live URLs"><div className="panel"><div className="empty-state"><div className="empty-icon"><Rocket size={22}/></div><h3>Deployment history will appear here</h3><p>Connect your background hosting API to receive build events, deployment IDs, logs and public URLs. No sample deployments are shown as real.</p><button className="secondary-btn mt-5" onClick={()=>setTab("Runtime")}>Set up hosting API <ArrowRight size={14}/></button></div></div></PageSection>}
 
-          {tab==="Runtime"&&<PageSection title="Runtime infrastructure" subtitle="Connect the hosting platform you operate. No third-party provider is required."><div className="grid gap-5 xl:grid-cols-[1.2fr_.8fr]"><div className="panel p-5 md:p-7"><div className="flex items-center gap-3"><div className="service-icon"><Server size={19}/></div><div><h3 className="text-sm font-semibold">Your hosting control API</h3><p className="mt-1 text-[10px] text-slate-500">Bring your own infrastructure and runtime manager</p></div></div><label className="field-label mt-7">API base URL</label><input value={runtimeUrl} onChange={e=>setRuntimeUrl(e.target.value)} placeholder="https://host-api.yourdomain.com/v1" className="field-input mt-2"/><p className="mt-2 text-[10px] leading-5 text-slate-500">Use an HTTPS endpoint reachable by the Aadi X Host server. Do not paste an API secret into this public field.</p><button className="primary-btn mt-5" onClick={saveRuntime}><Check size={15}/> Save endpoint</button><div className="mt-7 border-t border-white/[.07] pt-5"><div className="flex items-center justify-between"><span className="text-xs font-semibold">Connection status</span><span className="status-pill status-wait">Awaiting API contract</span></div><p className="mt-2 text-[11px] leading-5 text-slate-500">After you provide the API documentation and authentication method, this panel will verify the connection and enable deployment controls.</p></div></div><div className="space-y-4"><div className="panel p-5"><div className="flex items-center gap-2 text-xs font-semibold"><Workflow size={15} className="text-violet-300"/> Required runtime capabilities</div><ul className="mt-4 space-y-3">{["Isolated container or sandbox per app","Persistent Python and Node.js processes","Build, start, stop and restart operations","Streaming build and runtime logs","Public ports, domains and HTTPS","CPU, memory and disk metrics","Persistent volumes and backups"].map(x=><li className="flex items-start gap-2 text-[11px] text-slate-400" key={x}><CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-300"/>{x}</li>)}</ul></div><div className="panel p-5"><div className="flex items-center gap-2 text-xs font-semibold"><LockKeyhole size={15} className="text-emerald-300"/> Security baseline</div><p className="mt-3 text-[10px] leading-5 text-slate-500">Run uploaded code in isolated workloads, not inside the Next.js web process. Keep runtime credentials server-side, enforce resource quotas and separate each user&apos;s files and secrets.</p></div></div></div><div className="panel mt-5 overflow-hidden"><div className="panel-head"><div><h3 className="panel-title">Expected API contract</h3><p className="panel-subtitle">The adapter will map your API to these actions</p></div><span className="status-pill status-wait">Draft contract</span></div><div className="overflow-x-auto"><table className="w-full text-left text-[10px]"><thead className="bg-white/[.025] text-slate-500"><tr><th className="px-5 py-3">Method</th><th className="px-5 py-3">Endpoint</th><th className="px-5 py-3">Purpose</th></tr></thead><tbody>{[["POST","/apps","Create an app"],["POST","/apps/:id/deploy","Build and deploy source"],["GET","/apps/:id/status","Read runtime state"],["GET","/apps/:id/logs","Read build/runtime logs"],["POST","/apps/:id/start","Start process"],["POST","/apps/:id/stop","Stop process"],["POST","/apps/:id/restart","Restart process"],["GET","/apps/:id/metrics","CPU, RAM and storage"],["DELETE","/apps/:id","Remove app"]].map(row=><tr className="border-t border-white/[.05]" key={row[1]}><td className="px-5 py-3 font-mono text-cyan-300">{row[0]}</td><td className="px-5 py-3 font-mono text-violet-200">{row[1]}</td><td className="px-5 py-3 text-slate-400">{row[2]}</td></tr>)}</tbody></table></div></div></PageSection>}
+          {tab==="Runtime"&&<PageSection title="Runtime infrastructure" subtitle="Connect the hosting platform you operate. No third-party provider is required."><div className="grid gap-5 xl:grid-cols-[1.2fr_.8fr]"><div className="panel p-5 md:p-7"><div className="flex items-center gap-3"><div className="service-icon"><Server size={19}/></div><div><h3 className="text-sm font-semibold">Your hosting control API</h3><p className="mt-1 text-[10px] text-slate-500">Bring your own infrastructure and runtime manager</p></div></div><label className="field-label mt-7">Hosting API connection</label><input value={runtimeUrl||"Checking server-side configuration…"} readOnly className="field-input mt-2 opacity-80"/><p className="mt-2 text-[10px] leading-5 text-slate-500">Configure RUNTIME_API_URL and RUNTIME_API_TOKEN in Vercel Environment Variables. Secrets never enter the browser.</p><button className="primary-btn mt-5" onClick={saveRuntime}><RefreshCw size={15}/> Verify connection</button><div className="mt-7 border-t border-white/[.07] pt-5"><div className="flex items-center justify-between"><span className="text-xs font-semibold">Connection status</span><span className="status-pill status-wait">Awaiting API contract</span></div><p className="mt-2 text-[11px] leading-5 text-slate-500">After you provide the API documentation and authentication method, this panel will verify the connection and enable deployment controls.</p></div></div><div className="space-y-4"><div className="panel p-5"><div className="flex items-center gap-2 text-xs font-semibold"><Workflow size={15} className="text-violet-300"/> Required runtime capabilities</div><ul className="mt-4 space-y-3">{["Isolated container or sandbox per app","Persistent Python and Node.js processes","Build, start, stop and restart operations","Streaming build and runtime logs","Public ports, domains and HTTPS","CPU, memory and disk metrics","Persistent volumes and backups"].map(x=><li className="flex items-start gap-2 text-[11px] text-slate-400" key={x}><CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-300"/>{x}</li>)}</ul></div><div className="panel p-5"><div className="flex items-center gap-2 text-xs font-semibold"><LockKeyhole size={15} className="text-emerald-300"/> Security baseline</div><p className="mt-3 text-[10px] leading-5 text-slate-500">Run uploaded code in isolated workloads, not inside the Next.js web process. Keep runtime credentials server-side, enforce resource quotas and separate each user&apos;s files and secrets.</p></div></div></div><div className="panel mt-5 overflow-hidden"><div className="panel-head"><div><h3 className="panel-title">Expected API contract</h3><p className="panel-subtitle">The adapter will map your API to these actions</p></div><span className="status-pill status-wait">Draft contract</span></div><div className="overflow-x-auto"><table className="w-full text-left text-[10px]"><thead className="bg-white/[.025] text-slate-500"><tr><th className="px-5 py-3">Method</th><th className="px-5 py-3">Endpoint</th><th className="px-5 py-3">Purpose</th></tr></thead><tbody>{[["POST","/apps","Create an app"],["POST","/apps/:id/deploy","Build and deploy source"],["GET","/apps/:id/status","Read runtime state"],["GET","/apps/:id/logs","Read build/runtime logs"],["POST","/apps/:id/start","Start process"],["POST","/apps/:id/stop","Stop process"],["POST","/apps/:id/restart","Restart process"],["GET","/apps/:id/metrics","CPU, RAM and storage"],["DELETE","/apps/:id","Remove app"]].map(row=><tr className="border-t border-white/[.05]" key={row[1]}><td className="px-5 py-3 font-mono text-cyan-300">{row[0]}</td><td className="px-5 py-3 font-mono text-violet-200">{row[1]}</td><td className="px-5 py-3 text-slate-400">{row[2]}</td></tr>)}</tbody></table></div></div></PageSection>}
 
           {tab==="Activity"&&<PageSection title="Activity" subtitle="A timeline of source and deployment events"><div className="panel"><div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><h3>Nothing has happened yet</h3><p>Project imports and future runtime events will show up here.</p></div></div></PageSection>}
 
@@ -192,7 +231,7 @@ export default function Home(){
       {mode==="github"?<div className="p-4">{!connected?<div className="empty-state py-9"><Github size={27} className="text-violet-300"/><h3>Connect GitHub first</h3><p>Authorize the owner account to browse repositories and import source.</p><a href="/api/github/connect" className="primary-btn mt-4"><Github size={15}/> Connect GitHub</a></div>:<><div className="mb-3 flex items-center justify-between"><span className="text-[11px] text-slate-400">Repositories · @{login}</span><button className="text-[10px] text-violet-300" onClick={()=>void loadRepos()}><RefreshCw size={12} className="mr-1 inline"/> Refresh</button></div><div className="mb-3 flex items-center gap-2 rounded-xl border border-white/[.08] bg-black/20 px-3"><Search size={14} className="text-slate-500"/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search repositories" className="h-10 w-full bg-transparent text-xs outline-none"/></div><div className="max-h-[310px] space-y-2 overflow-y-auto pr-1">{loading?<div className="py-10 text-center text-xs text-slate-500">Loading repositories…</div>:filtered.length===0?<div className="py-8 text-center text-xs text-slate-500">No matching repositories.</div>:filtered.map(r=><div key={r.id} className="repo-row"><div className="min-w-0 flex-1"><div className="truncate text-xs font-semibold">{r.fullName}</div><div className="mt-1 text-[10px] text-slate-500">{r.private?"Private":"Public"} · {r.defaultBranch}</div></div><button className="secondary-btn !px-3 !py-2" onClick={()=>addRepo(r)}>Import</button></div>)}</div></>}</div>:<div className="p-4"><label className="upload-zone"><UploadCloud size={27} className="text-violet-300"/><span className="mt-3 text-xs font-semibold">{zipBusy?"Importing ZIP…":"Choose a ZIP archive"}</span><span className="mt-2 max-w-xs text-center text-[10px] leading-5 text-slate-500">Upload source code up to 4 MB. Files are validated and imported into a private GitHub repository.</span><input type="file" accept=".zip,application/zip" disabled={!connected||zipBusy} className="mt-4 block w-full text-[10px] text-slate-400 file:mr-3 file:rounded-lg file:border-0 file:bg-violet-500 file:px-3 file:py-2 file:text-[10px] file:font-semibold file:text-white disabled:opacity-40" onChange={e=>{const f=e.target.files?.[0];if(f)void uploadZip(f);}}/></label>{!connected&&<p className="mt-3 text-[10px] text-amber-300">Connect GitHub before importing ZIP files.</p>}{zipName&&<p className="mt-2 text-[10px] text-slate-500">Selected: {zipName}</p>}</div>}
       <div className="border-t border-white/[.06] px-5 py-3 text-[10px] text-slate-600">Importing source does not start an application. Connect your own runtime to deploy.</div></div></div>}
 
-    {selected&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setSelected(null);}}><div className="modal-card max-w-2xl"><div className="flex items-start justify-between border-b border-white/[.07] px-5 py-5"><div><h2 className="text-base font-semibold">{selected.name} configuration</h2><p className="mt-1 text-[11px] text-slate-500">{selected.fullName}</p></div><button className="icon-btn" onClick={()=>setSelected(null)}><X size={17}/></button></div><div className="flex gap-2 border-b border-white/[.06] px-5 pt-3"><button className={cn("config-tab",configTab==="build"&&"config-tab-active")} onClick={()=>setConfigTab("build")}>Build settings</button><button className={cn("config-tab",configTab==="variables"&&"config-tab-active")} onClick={()=>setConfigTab("variables")}>Environment variables</button></div>{configTab==="build"?<div className="space-y-4 p-5"><div><label className="field-label">Root directory</label><input className="field-input mt-2" value={rootDirectory} onChange={e=>setRootDirectory(e.target.value)} placeholder="./"/></div><div><label className="field-label">Build command</label><input className="field-input mt-2" value={buildCommand} onChange={e=>setBuildCommand(e.target.value)} placeholder="npm install && npm run build"/></div><div><label className="field-label">Start command</label><input className="field-input mt-2" value={startCommand} onChange={e=>setStartCommand(e.target.value)} placeholder="python main.py  /  npm start"/></div><p className="text-[10px] leading-5 text-slate-500">These settings are ready to be sent once your runtime API is connected.</p></div>:<div className="space-y-3 p-5">{variables.map((v,i)=><div className="grid grid-cols-[1fr_1.2fr_auto] gap-2" key={i}><input className="field-input" value={v.key} placeholder="KEY" onChange={e=>setVariables(old=>old.map((x,j)=>j===i?{...x,key:e.target.value}:x))}/><input className="field-input" type="password" value={v.value} placeholder="Value" onChange={e=>setVariables(old=>old.map((x,j)=>j===i?{...x,value:e.target.value}:x))}/><button className="icon-btn" onClick={()=>setVariables(old=>old.filter((_,j)=>j!==i))}><X size={14}/></button></div>)}<button className="secondary-btn" onClick={()=>setVariables(old=>[...old,{key:"",value:""}])}><Plus size={14}/> Add variable</button><p className="text-[10px] leading-5 text-slate-500">Values stay in this unsaved form and are not sent anywhere until the secure backend API is implemented. Never share secrets in screenshots.</p></div>}<div className="flex justify-end gap-2 border-t border-white/[.06] p-4"><button className="secondary-btn" onClick={()=>setSelected(null)}>Close</button><button className="primary-btn" onClick={()=>{setNotice("Configuration draft prepared. It has not been sent to or saved by a hosting backend yet.");setSelected(null);}}>Save draft</button></div></div></div>}
+    {selected&&<div className="modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)setSelected(null);}}><div className="modal-card max-w-2xl"><div className="flex items-start justify-between border-b border-white/[.07] px-5 py-5"><div><h2 className="text-base font-semibold">{selected.name} configuration</h2><p className="mt-1 text-[11px] text-slate-500">{selected.fullName}</p></div><button className="icon-btn" onClick={()=>setSelected(null)}><X size={17}/></button></div><div className="flex gap-2 border-b border-white/[.06] px-5 pt-3"><button className={cn("config-tab",configTab==="build"&&"config-tab-active")} onClick={()=>setConfigTab("build")}>Build settings</button><button className={cn("config-tab",configTab==="variables"&&"config-tab-active")} onClick={()=>setConfigTab("variables")}>Environment variables</button></div>{configTab==="build"?<div className="space-y-4 p-5"><div><label className="field-label">Root directory</label><input className="field-input mt-2" value={rootDirectory} onChange={e=>setRootDirectory(e.target.value)} placeholder="./"/></div><div><label className="field-label">Build command</label><input className="field-input mt-2" value={buildCommand} onChange={e=>setBuildCommand(e.target.value)} placeholder="npm install && npm run build"/></div><div><label className="field-label">Start command</label><input className="field-input mt-2" value={startCommand} onChange={e=>setStartCommand(e.target.value)} placeholder="python main.py  /  npm start"/></div><p className="text-[10px] leading-5 text-slate-500">These settings are ready to be sent once your runtime API is connected.</p></div>:<div className="space-y-3 p-5">{variables.map((v,i)=><div className="grid grid-cols-[1fr_1.2fr_auto] gap-2" key={i}><input className="field-input" value={v.key} placeholder="KEY" onChange={e=>setVariables(old=>old.map((x,j)=>j===i?{...x,key:e.target.value}:x))}/><input className="field-input" type="password" value={v.value} placeholder="Value" onChange={e=>setVariables(old=>old.map((x,j)=>j===i?{...x,value:e.target.value}:x))}/><button className="icon-btn" onClick={()=>setVariables(old=>old.filter((_,j)=>j!==i))}><X size={14}/></button></div>)}<button className="secondary-btn" onClick={()=>setVariables(old=>[...old,{key:"",value:""}])}><Plus size={14}/> Add variable</button><p className="text-[10px] leading-5 text-slate-500">Values stay in this unsaved form and are not sent anywhere until the secure backend API is implemented. Never share secrets in screenshots.</p></div>}<div className="flex justify-end gap-2 border-t border-white/[.06] p-4"><button className="secondary-btn" onClick={()=>setSelected(null)}>Close</button><button className="primary-btn" disabled={runtimeBusy||!runtimeConnected} onClick={()=>void startDeployment()}>{runtimeBusy?<RefreshCw size={14} className="animate-spin"/>:<Rocket size={14}/>} {runtimeBusy?"Deploying…":"Deploy application"}</button></div></div></div>}
   </main>;
 }
 
