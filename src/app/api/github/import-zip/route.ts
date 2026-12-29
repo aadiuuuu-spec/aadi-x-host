@@ -41,7 +41,7 @@ export async function POST(request:NextRequest) {
   if(!file.name.toLowerCase().endsWith(".zip")) return NextResponse.json({error:"Only .zip archives are accepted."},{status:415});
   let entries:Record<string,Uint8Array>;
   try { entries=unzipSync(new Uint8Array(await file.arrayBuffer())); } catch { return NextResponse.json({error:"The ZIP archive is invalid or encrypted."},{status:400}); }
-  const files=Object.entries(entries).filter(([path,bytes])=>!path.endsWith("/") && bytes.length>0);
+  const files=Object.entries(entries).filter(([path])=>!path.endsWith("/"));
   if(files.length===0 || files.length>MAX_FILES) return NextResponse.json({error:"Archive must contain between 1 and 50 files."},{status:400});
   let total=0;
   const safe:{path:string;bytes:Uint8Array}[]=[];
