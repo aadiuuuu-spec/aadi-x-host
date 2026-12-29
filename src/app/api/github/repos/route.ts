@@ -8,6 +8,6 @@ export async function GET() {
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }, cache: "no-store"
   });
   if (!response.ok) return NextResponse.json({ error: "GitHub repository request failed." }, { status: response.status });
-  const repos = await response.json();
-  return NextResponse.json({ repositories: repos.map((r: any) => ({ id: r.id, fullName: r.full_name, name: r.name, private: r.private, defaultBranch: r.default_branch, url: r.html_url, updatedAt: r.updated_at })) });
+  const repos = await response.json() as Array<{id:number;full_name:string;name:string;private:boolean;default_branch:string;html_url:string;updated_at:string}>;
+  return NextResponse.json({ repositories: repos.map((r) => ({ id: r.id, fullName: r.full_name, name: r.name, private: r.private, defaultBranch: r.default_branch, url: r.html_url, updatedAt: r.updated_at })) });
 }
