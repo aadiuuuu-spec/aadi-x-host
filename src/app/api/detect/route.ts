@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+type PackageManifest = { dependencies?:Record<string,string>; devDependencies?:Record<string,string>; scripts?:Record<string,string> };
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null) as { files?: Record<string, string> } | null;
   const files = body?.files;
@@ -14,8 +15,8 @@ export async function POST(request: NextRequest) {
       : hasIndex ? { runtime: "Static", framework: "HTML", installCommand: "", buildCommand: "", startCommand: "", confidence: "high" } : { runtime: "Unknown", framework: "Unknown", installCommand: "", buildCommand: "", startCommand: "", confidence: "low" };
   return NextResponse.json({ detection: result });
 }
-function safeJson(value: string) { try { return JSON.parse(value); } catch { return null; } }
-function detectNode(pkg: any) {
+function safeJson(value: string):PackageManifest|null { try { return JSON.parse(value) as PackageManifest; } catch { return null; } }
+function detectNode(pkg: PackageManifest) {
   const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
   if (deps.next) return "Next.js";
   if (deps.vite && deps.react) return "React + Vite";
