@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { Activity, ArrowDownToLine, ArrowUpRight, Boxes, Check, ChevronRight, CircleHelp, Cloud, Code2, Command, ExternalLink, FileArchive, Github, Globe2, LayoutDashboard, LockKeyhole, Menu, Plus, Rocket, Search, Settings2, ShieldCheck, Sparkles, TerminalSquare, UploadCloud, X, Zap } from "lucide-react";
+import { Activity, ArrowUpRight, Boxes, CircleHelp, Cloud, Code2, Command, FileArchive, Github, Globe2, LayoutDashboard, LockKeyhole, Menu, Plus, Rocket, Search, Settings2, ShieldCheck, Sparkles, TerminalSquare, UploadCloud, X, Zap } from "lucide-react";
 
 type Repo = { id:number; fullName:string; name:string; private:boolean; defaultBranch:string; url:string; updatedAt:string };
 type Project = { fullName:string; name:string; private:boolean; url:string; addedAt:number };
