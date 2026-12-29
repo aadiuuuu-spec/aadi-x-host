@@ -7,6 +7,11 @@ export const maxDuration = 60;
 const MAX_ARCHIVE = 4 * 1024 * 1024;
 const MAX_UNPACKED = 10 * 1024 * 1024;
 const MAX_FILES = 50;
+type GitHubRepo = {full_name:string;name:string;private:boolean;html_url:string;default_branch?:string};
+type GitHubRef = {object:{sha:string}};
+type GitHubCommit = {sha:string;tree:{sha:string}};
+type GitHubBlob = {sha:string};
+type GitHubTree = {sha:string};
 function cleanPath(path:string) {
   const p=path.replace(/\\/g,"/");
   if (!p || p.startsWith("/") || /^[a-zA-Z]:/.test(p) || p.split("/").some(s=>s===".." || s==="." || !s)) return null;
@@ -15,11 +20,11 @@ function cleanPath(path:string) {
   if (/^\\.env/i.test(base) || /^(id_rsa|id_ed25519|credentials\\.(json|yml|yaml)|secrets?\\..*)$/i.test(base) || /\\.(pem|key|p12|pfx|keystore)$/i.test(base) || [".npmrc",".pypirc"].includes(base)) return null;
   return p;
 }
-async function github(token:string,path:string,method="GET",body?:unknown){
+async function github<T>(token:string,path:string,method="GET",body?:unknown):Promise<T>{
   const response=await fetch(`https://api.github.com${path}`,{method,headers:{Authorization:`Bearer ${token}`,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,cache:"no-store"});
   const data=await response.json().catch(()=>({}));
   if(!response.ok) throw new Error(data.message||`GitHub API returned ${response.status}`);
-  return data;
+  return data as T;
 }
 async function parallel<T,R>(items:T[],limit:number,fn:(item:T)=>Promise<R>):Promise<R[]>{
   const out:R[]=[];let index=0;
@@ -48,19 +53,19 @@ export async function POST(request:NextRequest) {
     safe.push({path,bytes});
   }
   const base=(file.name.replace(/\\.zip$/i,"").toLowerCase().replace(/[^a-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,70)||"imported-project");
-  let repository:any;
+  let repository:GitHubRepo;
   try {
-    repository=await github(token,"/user/repos","POST",{name:base,private:true,auto_init:true,description:"Imported by Aadi X Host"});
+    repository=await github<GitHubRepo>(token,"/user/repos","POST",{name:base,private:true,auto_init:true,description:"Imported by Aadi X Host"});
     const branch=repository.default_branch||"main";
-    const ref=await github(token,`/repos/${repository.full_name}/git/ref/heads/${branch}`);
+    const ref=await github<GitHubRef>(token,`/repos/${repository.full_name}/git/ref/heads/${branch}`);
     const parent=ref.object.sha;
-    const commit=await github(token,`/repos/${repository.full_name}/git/commits/${parent}`);
+    const commit=await github<GitHubCommit>(token,`/repos/${repository.full_name}/git/commits/${parent}`);
     const blobs=await parallel(safe,5,async item=>{
-      const blob=await github(token,`/repos/${repository.full_name}/git/blobs`,"POST",{content:Buffer.from(item.bytes).toString("base64"),encoding:"base64"});
+      const blob=await github<GitHubBlob>(token,`/repos/${repository.full_name}/git/blobs`,"POST",{content:Buffer.from(item.bytes).toString("base64"),encoding:"base64"});
       return {path:item.path,mode:"100644",type:"blob",sha:blob.sha};
     });
-    const tree=await github(token,`/repos/${repository.full_name}/git/trees`,"POST",{base_tree:commit.tree.sha,tree:blobs});
-    const nextCommit=await github(token,`/repos/${repository.full_name}/git/commits`,"POST",{message:"Import project ZIP via Aadi X Host",tree:tree.sha,parents:[parent]});
+    const tree=await github<GitHubTree>(token,`/repos/${repository.full_name}/git/trees`,"POST",{base_tree:commit.tree.sha,tree:blobs});
+    const nextCommit=await github<GitHubCommit>(token,`/repos/${repository.full_name}/git/commits`,"POST",{message:"Import project ZIP via Aadi X Host",tree:tree.sha,parents:[parent]});
     await github(token,`/repos/${repository.full_name}/git/refs/heads/${branch}`,"PATCH",{sha:nextCommit.sha});
     return NextResponse.json({ok:true,repository:{fullName:repository.full_name,name:repository.name,private:repository.private,url:repository.html_url,defaultBranch:branch},uploaded:safe.length,commit:nextCommit.sha});
   } catch(error) {
