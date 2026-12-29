@@ -135,6 +135,13 @@ export default function Home(){
         appId=data.app?.id||data.id||data.appId;
         if(!appId)throw new Error("Runtime created the app but did not return app.id. Check your runtime API response.");
       }
+      if(selected.runtimeAppId){
+        const updated=await fetch("/api/runtime/apps/"+encodeURIComponent(appId),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+          rootDirectory:rootDirectory.trim()||"/",buildCommand:buildCommand.trim(),startCommand:startCommand.trim(),environment
+        })});
+        const updateData=await updated.json().catch(()=>({}));
+        if(!updated.ok)throw new Error(updateData.error||"Could not update runtime application settings.");
+      }
       const launched=await fetch("/api/runtime/apps/"+encodeURIComponent(appId)+"/deployments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({})});
       const deployment=await launched.json().catch(()=>({}));
       if(!launched.ok)throw new Error(deployment.error||"Runtime could not queue the deployment.");
