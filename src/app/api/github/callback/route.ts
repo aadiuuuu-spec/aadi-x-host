@@ -25,6 +25,8 @@ export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
+  const oauthError = url.searchParams.get("error");
+  const oauthErrorDescription = url.searchParams.get("error_description");
   const clientId = process.env.GITHUB_CLIENT_ID;
   const clientSecret = process.env.GITHUB_CLIENT_SECRET;
   const authSecret = process.env.AUTH_SECRET;
@@ -42,9 +44,15 @@ export async function GET(request: NextRequest) {
       ),
     );
   }
+  if (oauthError) {
+    const detail = oauthErrorDescription ? `: ${oauthErrorDescription.slice(0, 240)}` : "";
+    return clearStateCookie(
+      jsonError(`GitHub authorization was not completed (${oauthError})${detail}.`, 400),
+    );
+  }
   if (!code) {
     return clearStateCookie(
-      jsonError("GitHub did not return an authorization code. Start sign-in again.", 400),
+      jsonError("GitHub callback arrived without an authorization code or an OAuth error. Check the GitHub OAuth App callback URL and try again.", 400),
     );
   }
   if (!clientId || !clientSecret) {
