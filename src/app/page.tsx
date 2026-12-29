@@ -43,7 +43,8 @@ export default function Home(){
   const [runtimeConnected,setRuntimeConnected]=useState(false);
   const [runtimeBusy,setRuntimeBusy]=useState(false);
   const [runtimeApps,setRuntimeApps]=useState<RuntimeApp[]>([]);
-  const [runtimeDeployments,setRuntimeDeployments]=useState<RuntimeDeployment[]>([]);\n  const [runtimeLogs,setRuntimeLogs]=useState<{appId:string;appName:string;content:string}|null>(null);
+  const [runtimeDeployments,setRuntimeDeployments]=useState<RuntimeDeployment[]>([]);
+  const [runtimeLogs,setRuntimeLogs]=useState<{appId:string;appName:string;content:string}|null>(null);
   const [configTab,setConfigTab]=useState<"build"|"variables">("build");
   const [buildCommand,setBuildCommand]=useState("");
   const [startCommand,setStartCommand]=useState("");
