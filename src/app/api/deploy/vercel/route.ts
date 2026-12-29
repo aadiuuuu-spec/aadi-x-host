@@ -5,7 +5,7 @@ type VercelProject = { id:string; name:string; link?:{repo?:string} };
 type VercelDeployment = { id:string; url?:string; readyState?:string; uid:string; state:string; createdAt:number; target?:string };
 type DeploymentList = { deployments?: VercelDeployment[] };
 function slug(value:string){return value.toLowerCase().replace(/[^a-z0-9-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,52)||"project";}
-async function api<T extends Record<string, unknown> = Record<string, unknown>>(path:string,method="GET",body?:unknown):Promise<T>{
+async function api<T = Record<string, unknown>>(path:string,method="GET",body?:unknown):Promise<T>{
  const token=process.env.VERCEL_TOKEN;
  if(!token) throw new Error("VERCEL_TOKEN is not configured on the server.");
  const url=new URL(`https://api.vercel.com${path}`);
