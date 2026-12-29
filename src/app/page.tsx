@@ -12,6 +12,8 @@ import {
 
 type Repo = { id:number; fullName:string; name:string; private:boolean; defaultBranch:string; url:string; updatedAt:string };
 type Project = { fullName:string; name:string; private:boolean; url:string; addedAt:number; defaultBranch?:string; runtime?:string; status?:string; runtimeAppId?:string };
+type RuntimeApp = { id:string; name:string; status?:string; runtime?:string; publicUrl?:string };
+type RuntimeDeployment = { id:string; appId:string; appName:string; status?:string; createdAt?:string; url?:string };
 type Tab = "Overview" | "Projects" | "Deployments" | "Runtime" | "Activity" | "Settings";
 
 const nav: { label:Tab; icon: typeof LayoutDashboard }[] = [
@@ -40,6 +42,8 @@ export default function Home(){
   const [runtimeUrl,setRuntimeUrl]=useState("");
   const [runtimeConnected,setRuntimeConnected]=useState(false);
   const [runtimeBusy,setRuntimeBusy]=useState(false);
+  const [runtimeApps,setRuntimeApps]=useState<RuntimeApp[]>([]);
+  const [runtimeDeployments,setRuntimeDeployments]=useState<RuntimeDeployment[]>([]);
   const [configTab,setConfigTab]=useState<"build"|"variables">("build");
   const [buildCommand,setBuildCommand]=useState("");
   const [startCommand,setStartCommand]=useState("");
