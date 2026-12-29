@@ -17,7 +17,7 @@ function cleanPath(path:string) {
   if (!p || p.startsWith("/") || /^[a-zA-Z]:/.test(p) || p.split("/").some(s=>s===".." || s==="." || !s)) return null;
   if (p.split("/").some(s=>[".git","node_modules",".next","dist","build"].includes(s))) return null;
   const base=p.split("/").pop()||"";
-  if (/^\\.env/i.test(base) || /^(id_rsa|id_ed25519|credentials\\.(json|yml|yaml)|secrets?\\..*)$/i.test(base) || /\\.(pem|key|p12|pfx|keystore)$/i.test(base) || [".npmrc",".pypirc"].includes(base)) return null;
+  if (/^\.env/i.test(base) || /^(id_rsa|id_ed25519|credentials\.(json|yml|yaml)|secrets?\..*)$/i.test(base) || /\.(pem|key|p12|pfx|keystore)$/i.test(base) || [".npmrc",".pypirc"].includes(base)) return null;
   return p;
 }
 async function github<T>(token:string,path:string,method="GET",body?:unknown):Promise<T>{
@@ -52,8 +52,8 @@ export async function POST(request:NextRequest) {
     if(total>MAX_UNPACKED) return NextResponse.json({error:"Unpacked archive exceeds the 10 MB limit."},{status:413});
     safe.push({path,bytes});
   }
-  const base=(file.name.replace(/\\.zip$/i,"").toLowerCase().replace(/[^a-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,70)||"imported-project");
-  let repository:GitHubRepo;
+  const base=(file.name.replace(/\.zip$/i,"").toLowerCase().replace(/[^a-z0-9._-]+/g,"-").replace(/^-+|-+$/g,"").slice(0,70)||"imported-project");
+  let repository:GitHubRepo|null=null;
   try {
     repository=await github<GitHubRepo>(token,"/user/repos","POST",{name:base,private:true,auto_init:true,description:"Imported by Aadi X Host"});
     const branch=repository.default_branch||"main";
