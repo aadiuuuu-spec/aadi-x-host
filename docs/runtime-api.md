@@ -10,7 +10,7 @@ The runtime API should use HTTPS and a versioned base path, for example:
 
 \`https://host-api.example.com/v1\`
 
-Recommended authentication: bearer token or signed service-to-service requests, with rotation and revocation support. Scope credentials to the Aadi X Host control plane.
+Recommended authentication: bearer token or signed service-to-service requests, with rotation and revocation support. Scope credentials to the Aadi X Host control plane. Configure the dashboard with server-only `RUNTIME_API_URL` and `RUNTIME_API_TOKEN` environment variables. The browser never receives the runtime token. For private GitHub repositories, the dashboard forwards the connected owner's GitHub OAuth token in the `X-Source-GitHub-Token` header only during `POST /apps`; the runtime must use it only for the initial clone and must never persist or log it. A GitHub App installation token is preferable for a production multi-user product.
 
 ## Common requirements
 
@@ -58,7 +58,7 @@ Recommended authentication: bearer token or signed service-to-service requests, 
     "branch": "main",
     "commit": "optional-commit-sha"
   },
-  "runtime": "python",
+  "runtime": "auto",
   "rootDirectory": "/",
   "buildCommand": "pip install -r requirements.txt",
   "startCommand": "python main.py",
@@ -73,7 +73,7 @@ Recommended authentication: bearer token or signed service-to-service requests, 
 }
 \`\`\`
 
-For ZIP imports, Aadi X Host can first create a private GitHub repository and then pass the repository source to the runtime. If the runtime accepts direct archives, it must validate archive paths and unpack into an isolated workspace.
+The create-app response must include an application identifier, for example `{ "app": { "id": "app_123", "status": "created" } }`. The create-deployment response must include a deployment identifier, for example `{ "deployment": { "id": "dep_123", "status": "queued" } }`. The dashboard uses the returned `app.id` to patch settings and request later deployments. The runtime should support `runtime: "auto"` by inspecting repository manifests and selecting Python, Node.js or static hosting; it should also accept explicit runtime values. For ZIP imports, Aadi X Host first creates a private GitHub repository and then passes the repository source to the runtime. If the runtime accepts direct archives, it must validate archive paths and unpack into an isolated workspace.
 
 Environment values must be encrypted at rest, masked in responses and logs, and never returned after write. Use a dedicated secret update endpoint if needed rather than echoing values in app details.
 
@@ -92,6 +92,10 @@ Terminal outcomes: \`failed\`, \`cancelled\`. Include timestamps, a failure code
 - Keep secrets out of build logs and process listings.
 - Prevent cross-user access to files, volumes, logs, domains and environment variables.
 - Apply quotas and abuse controls before exposing the service to additional users.
+
+## Dashboard integration already implemented
+
+The Next.js server proxies these allowlisted routes to your API: `GET /health`, `GET /capabilities`, `GET|POST /apps`, `GET|PATCH|DELETE /apps/{appId}`, `GET|POST /apps/{appId}/deployments`, `POST /apps/{appId}/start|stop|restart`, `GET /apps/{appId}/logs|metrics|domains`, `POST /apps/{appId}/domains`, `DELETE /apps/{appId}/domains/{domainId}`, `GET /deployments/{deploymentId}`, and `GET /deployments/{deploymentId}/logs`. All calls are owner-authenticated by the dashboard and forwarded server-side. The UI verifies `/health`, creates an app, updates settings, and queues deployments. The runtime API itself still needs to be supplied and tested.
 
 ## What to provide to finish the adapter
 
