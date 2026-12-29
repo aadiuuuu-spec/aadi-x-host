@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { sessionCookieName, sessionCookieOptions } from "@/lib/session";
 import { databaseConfigured } from "@/lib/db";
 import { audit, createSession, sealSessionCookie, setGitHubToken, upsertUserFromGitHub } from "@/lib/auth";
 import { jsonError } from "@/lib/errors";
+import { OAUTH_STATE_COOKIE, oauthNonceMatches, oauthStateCookieOptions, verifyOAuthState } from "@/lib/oauth-state";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,32 +16,9 @@ function githubApiBase() {
   return (process.env.GITHUB_API_BASE || "https://api.github.com").replace(/\/+$/, "");
 }
 
-function validState(state: string | null, secret: string): boolean {
-  if (!state || state.length > 2048) return false;
-  const separator = state.lastIndexOf(".");
-  if (separator <= 0) return false;
-  const payload = state.slice(0, separator);
-  const supplied = state.slice(separator + 1);
-  const expected = createHmac("sha256", secret).update(payload).digest();
-  let decoded: Buffer;
-  try {
-    decoded = Buffer.from(supplied, "base64url");
-  } catch {
-    return false;
-  }
-  if (decoded.length !== expected.length || !timingSafeEqual(decoded, expected)) return false;
-  try {
-    const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as { nonce?: string; issuedAt?: number };
-    return (
-      typeof data.nonce === "string" &&
-      data.nonce.length >= 20 &&
-      typeof data.issuedAt === "number" &&
-      data.issuedAt <= Date.now() + 60_000 &&
-      Date.now() - data.issuedAt <= 10 * 60_000
-    );
-  } catch {
-    return false;
-  }
+function clearStateCookie(response: NextResponse) {
+  response.cookies.set(OAUTH_STATE_COOKIE, "", { ...oauthStateCookieOptions(), maxAge: 0 });
+  return response;
 }
 
 export async function GET(request: NextRequest) {
@@ -52,20 +29,29 @@ export async function GET(request: NextRequest) {
   const clientSecret = process.env.GITHUB_CLIENT_SECRET;
   const authSecret = process.env.AUTH_SECRET;
 
-  if (!authSecret || authSecret.length < 32 || !validState(state, authSecret)) {
-    return jsonError(
-      "GitHub sign-in expired or its security check failed. Please start again from the dashboard login page.",
-      400,
+  const stateCookie = request.cookies.get(OAUTH_STATE_COOKIE)?.value ?? null;
+  const stateResult = authSecret && authSecret.length >= 32 ? verifyOAuthState(state, authSecret) : { ok: false as const };
+
+  if (!stateResult.ok || !oauthNonceMatches(stateCookie, stateResult.nonce)) {
+    return clearStateCookie(
+      jsonError(
+        "GitHub sign-in expired or its security check failed. Please start again from the dashboard login page.",
+        400,
+      ),
     );
   }
   if (!code) {
-    return jsonError("GitHub did not return an authorization code. Start sign-in again.", 400);
+    return clearStateCookie(
+      jsonError("GitHub did not return an authorization code. Start sign-in again.", 400),
+    );
   }
   if (!clientId || !clientSecret) {
-    return jsonError("GitHub OAuth is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET.", 503);
+    return clearStateCookie(
+      jsonError("GitHub OAuth is not configured. Set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET.", 503),
+    );
   }
   if (!databaseConfigured()) {
-    return jsonError("The database is not configured yet.", 503);
+    return clearStateCookie(jsonError("The database is not configured yet.", 503));
   }
 
   try {
@@ -76,11 +62,15 @@ export async function GET(request: NextRequest) {
       cache: "no-store",
     });
     if (!exchange.ok) {
-      return jsonError("GitHub rejected the authorization-code exchange. Try connecting again.", 502);
+      return clearStateCookie(
+        jsonError("GitHub rejected the authorization-code exchange. Try connecting again.", 502),
+      );
     }
     const payload = (await exchange.json()) as { access_token?: string; scope?: string; error?: string };
     if (!payload.access_token) {
-      return jsonError("GitHub did not return an access token. Check the OAuth app credentials and try again.", 502);
+      return clearStateCookie(
+        jsonError("GitHub did not return an access token. Check the OAuth app credentials and try again.", 502),
+      );
     }
 
     const profileResponse = await fetch(`${githubApiBase()}/user`, {
@@ -92,7 +82,9 @@ export async function GET(request: NextRequest) {
       cache: "no-store",
     });
     if (!profileResponse.ok) {
-      return jsonError("Could not verify the GitHub account. Try connecting again.", 502);
+      return clearStateCookie(
+        jsonError("Could not verify the GitHub account. Try connecting again.", 502),
+      );
     }
     const profile = (await profileResponse.json()) as {
       id?: number;
@@ -101,7 +93,9 @@ export async function GET(request: NextRequest) {
       avatar_url?: string | null;
     };
     if (typeof profile.id !== "number" || typeof profile.login !== "string" || !profile.login) {
-      return jsonError("GitHub did not return a usable account profile. Try connecting again.", 502);
+      return clearStateCookie(
+        jsonError("GitHub did not return a usable account profile. Try connecting again.", 502),
+      );
     }
 
     const user = await upsertUserFromGitHub({
@@ -120,11 +114,14 @@ export async function GET(request: NextRequest) {
       sealSessionCookie(session.sid, { id: user.id, login: user.login }, session.expiresAt),
       sessionCookieOptions(),
     );
+    clearStateCookie(response);
     return response;
   } catch {
-    return jsonError(
-      "GitHub sign-in could not be completed because of a network or server error. Try again.",
-      502,
+    return clearStateCookie(
+      jsonError(
+        "GitHub sign-in could not be completed because of a network or server error. Try again.",
+        502,
+      ),
     );
   }
 }

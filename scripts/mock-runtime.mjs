@@ -60,6 +60,7 @@ export function createMockRuntime(options = {}) {
     errorRule: null,
     leakForeignApps: false,
     leakEnvironment: false,
+    leakScalarToken: false,
     healthOk: true,
     seq: 0,
   };
@@ -84,6 +85,10 @@ export function createMockRuntime(options = {}) {
     };
     // Only used by tests to prove the proxy strips secret-bearing fields.
     if (state.leakEnvironment) view.environment = app.environment;
+    if (state.leakScalarToken) {
+      view.access_token = "gho_scalar_leak_token_1234567890";
+      view.token = "sk_live_scalar_secret_token_123456";
+    }
     return view;
   }
 
@@ -125,6 +130,7 @@ export function createMockRuntime(options = {}) {
         if (body && typeof body === "object") {
           if (typeof body.leakForeignApps === "boolean") state.leakForeignApps = body.leakForeignApps;
           if (typeof body.leakEnvironment === "boolean") state.leakEnvironment = body.leakEnvironment;
+          if (typeof body.leakScalarToken === "boolean") state.leakScalarToken = body.leakScalarToken;
           if (typeof body.healthOk === "boolean") state.healthOk = body.healthOk;
           if (body.seedForeignApp && typeof body.seedForeignApp === "object") {
             const id = typeof body.seedForeignApp.id === "string" ? body.seedForeignApp.id : nextId("app");
@@ -146,6 +152,7 @@ export function createMockRuntime(options = {}) {
         }
         return json(res, 200, {
           leakForeignApps: state.leakForeignApps,
+          leakScalarToken: state.leakScalarToken,
           healthOk: state.healthOk,
         });
       }

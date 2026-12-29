@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { unzipSync } from "fflate";
 import { getGitHubToken, isApiError, requireUser } from "@/lib/auth";
 import { jsonError } from "@/lib/errors";
+import { remainingProjectSlots } from "@/lib/projects";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -42,6 +43,8 @@ export async function POST(request:NextRequest) {
   if(isApiError(user)) return user;
   const token=await getGitHubToken(user.id);
   if(!token) return jsonError("Connect GitHub first.",401);
+  const slots=await remainingProjectSlots(user.id,user.plan);
+  if(slots.remaining<=0) return jsonError(`Project limit reached for your plan (${slots.limits.maxApps} projects).`,429);
   const form=await request.formData();
   const file=form.get("file");
   if(!(file instanceof File)) return NextResponse.json({error:"Choose a ZIP archive."},{status:400});

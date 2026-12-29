@@ -116,6 +116,10 @@ function createMockGitHub() {
   }
   addRepo("alice", "demo-app", true);
   addRepo("bob", "worker", true);
+  for (let i = 1; i <= 5; i += 1) {
+    addRepo("alice", `extra-${i}`, true);
+    addRepo("bob", `extra-${i}`, true);
+  }
 
   function nextSha(prefix) {
     shaSeq += 1;
@@ -322,39 +326,79 @@ async function main() {
   const runtime = createMockRuntime({ token: RUNTIME_TOKEN });
   const runtimeInfo = await runtime.listen();
 
+  const nextEnvBase = {
+    ...process.env,
+    NODE_ENV: "production",
+    NEXT_TELEMETRY_DISABLED: "1",
+    DATABASE_URL: databaseUrl,
+    AUTH_SECRET,
+    SECRETS_KEY,
+    GITHUB_CLIENT_ID,
+    GITHUB_CLIENT_SECRET,
+    GITHUB_OAUTH_BASE: githubInfo.url,
+    GITHUB_API_BASE: githubInfo.url,
+    HOSTED_RUNTIME_ENABLED: "true",
+    RUNTIME_API_URL: runtimeInfo.url,
+    RUNTIME_API_TOKEN: RUNTIME_TOKEN,
+    VERCEL_TOKEN: "",
+  };
+
+  function spawnNext(port, extraEnv = {}) {
+    let logs = "";
+    const proc = spawn(
+      process.execPath,
+      [path.join(root, "node_modules", "next", "dist", "bin", "next"), "start", "-p", String(port)],
+      {
+        cwd: root,
+        env: { ...nextEnvBase, ...extraEnv },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    proc.stdout.on("data", (chunk) => {
+      logs += chunk.toString();
+    });
+    proc.stderr.on("data", (chunk) => {
+      logs += chunk.toString();
+    });
+    return { proc, getLogs: () => logs };
+  }
+
+  async function waitForServer(url, proc, getLogs) {
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch(`${url}/api/health`);
+        if (response.ok) return;
+      } catch {
+        /* starting */
+      }
+      if (proc.exitCode !== null) break;
+      await sleep(300);
+    }
+    throw new Error(`Next server failed to start (exit ${proc.exitCode}).\n${getLogs()}`);
+  }
+
+  async function stopNext(proc) {
+    try {
+      proc.kill("SIGTERM");
+    } catch {
+      /* already stopped */
+    }
+    await Promise.race([new Promise((resolve) => proc.once("exit", resolve)), sleep(5000)]);
+    if (proc.exitCode === null && proc.signalCode === null) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   const nextPort = await freePort();
   const base = `http://127.0.0.1:${nextPort}`;
-  let serverLogs = "";
-  const nextProc = spawn(
-    process.execPath,
-    [path.join(root, "node_modules", "next", "dist", "bin", "next"), "start", "-p", String(nextPort)],
-    {
-      cwd: root,
-      env: {
-        ...process.env,
-        NODE_ENV: "production",
-        NEXT_TELEMETRY_DISABLED: "1",
-        DATABASE_URL: databaseUrl,
-        AUTH_SECRET,
-        SECRETS_KEY,
-        GITHUB_CLIENT_ID,
-        GITHUB_CLIENT_SECRET,
-        GITHUB_OAUTH_BASE: githubInfo.url,
-        GITHUB_API_BASE: githubInfo.url,
-        HOSTED_RUNTIME_ENABLED: "true",
-        RUNTIME_API_URL: runtimeInfo.url,
-        RUNTIME_API_TOKEN: RUNTIME_TOKEN,
-        VERCEL_TOKEN: "",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  nextProc.stdout.on("data", (chunk) => {
-    serverLogs += chunk.toString();
-  });
-  nextProc.stderr.on("data", (chunk) => {
-    serverLogs += chunk.toString();
-  });
+  const mainNext = spawnNext(nextPort);
+  const nextProc = mainNext.proc;
+  const serverLogs = mainNext.getLogs;
 
   async function call(method, route, options = {}) {
     const headers = { ...(options.headers || {}) };
@@ -366,7 +410,7 @@ async function main() {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(options.body);
     }
-    const response = await fetch(`${base}${route}`, {
+    const response = await fetch(`${options.base || base}${route}`, {
       method,
       headers,
       body,
@@ -388,18 +432,40 @@ async function main() {
     };
   }
 
-  async function signIn(code) {
+  async function startConnect() {
     const connect = await fetch(`${base}/api/github/connect`, { redirect: "manual" });
-    check(`connect redirects (${code})`, connect.status >= 300 && connect.status < 400, `status ${connect.status}`);
+    const setCookies = connect.headers.getSetCookie ? connect.headers.getSetCookie() : [];
+    const stateRaw = setCookies.find((value) => value.startsWith("aadi_host_oauth_state=")) || "";
+    const stateCookie = stateRaw ? stateRaw.split(";")[0] : "";
     const location = connect.headers.get("location") || "";
-    const state = new URL(location).searchParams.get("state");
-    check(`connect state signed (${code})`, Boolean(state), location);
+    const state = location ? new URL(location).searchParams.get("state") : null;
+    return { status: connect.status, location, state, stateCookie, stateRaw, setCookies };
+  }
+
+  async function signIn(code) {
+    const connect = await startConnect();
+    check(`connect redirects (${code})`, connect.status >= 300 && connect.status < 400, `status ${connect.status}`);
+    check(`connect state signed (${code})`, Boolean(connect.state), connect.location);
+    check(
+      `connect state cookie is HttpOnly + SameSite=Lax + Secure + callback-scoped (${code})`,
+      /HttpOnly/i.test(connect.stateRaw) &&
+        /SameSite=Lax/i.test(connect.stateRaw) &&
+        /Secure/i.test(connect.stateRaw) &&
+        /Path=\/api\/github\/callback/i.test(connect.stateRaw),
+      connect.stateRaw,
+    );
     const callback = await fetch(
-      `${base}/api/github/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state || "")}`,
-      { redirect: "manual" },
+      `${base}/api/github/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(connect.state || "")}`,
+      { redirect: "manual", headers: connect.stateCookie ? { Cookie: connect.stateCookie } : {} },
     );
     const setCookies = callback.headers.getSetCookie ? callback.headers.getSetCookie() : [];
     const cookie = setCookies.map((value) => value.split(";")[0]).find((value) => value.startsWith("aadi_host_session="));
+    const clearedStateCookie = setCookies.find((value) => value.startsWith("aadi_host_oauth_state=")) || "";
+    check(
+      `callback clears the browser nonce cookie (${code})`,
+      clearedStateCookie !== "" && /Max-Age=0/i.test(clearedStateCookie),
+      clearedStateCookie,
+    );
     return {
       status: callback.status,
       location: callback.headers.get("location") || "",
@@ -422,30 +488,54 @@ async function main() {
   }
 
   try {
-    // Wait for Next server.
-    let ready = false;
-    const deadline = Date.now() + 45_000;
-    while (Date.now() < deadline) {
-      try {
-        const response = await fetch(`${base}/api/health`);
-        if (response.ok) {
-          ready = true;
-          break;
-        }
-      } catch {
-        /* starting */
-      }
-      if (nextProc.exitCode !== null) break;
-      await sleep(300);
-    }
-    if (!ready) {
-      throw new Error(`Next server failed to start (exit ${nextProc.exitCode}).\n${serverLogs}`);
-    }
+    await waitForServer(base, nextProc, serverLogs);
 
     // -----------------------------------------------------------------------
-    section("Auth: two GitHub accounts, session cookie v2");
+    section("Auth: OAuth state binding, two GitHub accounts, session cookie v2");
     const unauth = await call("GET", "/api/projects");
     check("unauthenticated API request is 401", unauth.status === 401, `status ${unauth.status}`);
+
+    const loginPage = await call("GET", "/login");
+    check(
+      "baseline security headers are present",
+      loginPage.status === 200 &&
+        loginPage.headers.get("x-content-type-options") === "nosniff" &&
+        loginPage.headers.get("x-frame-options") === "DENY",
+      `${loginPage.status} ${loginPage.headers.get("x-content-type-options")} ${loginPage.headers.get("x-frame-options")}`,
+    );
+
+    const stateProbe = await startConnect();
+    check(
+      "connect state cookie is HttpOnly + SameSite=Lax + Secure + callback-scoped",
+      /HttpOnly/i.test(stateProbe.stateRaw) &&
+        /SameSite=Lax/i.test(stateProbe.stateRaw) &&
+        /Secure/i.test(stateProbe.stateRaw) &&
+        /Path=\/api\/github\/callback/i.test(stateProbe.stateRaw),
+      stateProbe.stateRaw,
+    );
+    const noCookieCallback = await fetch(
+      `${base}/api/github/callback?code=code-alice&state=${encodeURIComponent(stateProbe.state || "")}`,
+      { redirect: "manual" },
+    );
+    check(
+      "OAuth callback without the browser nonce cookie is rejected",
+      noCookieCallback.status === 400 && !(noCookieCallback.headers.get("set-cookie") || "").includes("aadi_host_session="),
+      `status ${noCookieCallback.status}`,
+    );
+    const wrongCookieCallback = await fetch(
+      `${base}/api/github/callback?code=code-alice&state=${encodeURIComponent(stateProbe.state || "")}`,
+      { redirect: "manual", headers: { Cookie: "aadi_host_oauth_state=wrong-nonce-value-1234567890" } },
+    );
+    check("OAuth callback with a mismatched nonce cookie is rejected", wrongCookieCallback.status === 400);
+    const probeA = await startConnect();
+    const probeB = await startConnect();
+    const crossedCookieCallback = await fetch(
+      `${base}/api/github/callback?code=code-alice&state=${encodeURIComponent(probeA.state || "")}`,
+      { redirect: "manual", headers: { Cookie: probeB.stateCookie } },
+    );
+    check("OAuth state cannot be replayed with another browser's nonce", crossedCookieCallback.status === 400);
+    const usersBeforeLogin = (await db.query("select count(*)::int as count from users")).rows[0].count;
+    check("rejected OAuth callbacks create no user", usersBeforeLogin === 0);
 
     const aliceLogin = await signIn("code-alice");
     const bobLogin = await signIn("code-bob");
@@ -470,6 +560,23 @@ async function main() {
       JSON.stringify(alicePayload),
     );
     check("bob cookie v2 shape", bobPayload.v === 2 && bobPayload.login === "bob" && typeof bobPayload.uid === "string");
+
+    const evilOrigin = await call("POST", "/api/projects", {
+      cookie: aliceLogin.cookie,
+      headers: { Origin: "https://evil.example" },
+      body: { repoFullName: "alice/demo-app" },
+    });
+    check(
+      "cross-site Origin on mutating API is rejected",
+      evilOrigin.status === 403 && typeof evilOrigin.json?.error === "string",
+      `${evilOrigin.status} ${evilOrigin.text.slice(0, 160)}`,
+    );
+    const aliceMeBefore = await call("GET", "/api/projects", { cookie: aliceLogin.cookie });
+    check(
+      "cross-site rejected request did not create a project",
+      aliceMeBefore.status === 200 && aliceMeBefore.json?.projects?.length === 0,
+      aliceMeBefore.text.slice(0, 200),
+    );
 
     const aliceMe = await call("GET", "/api/me", { cookie: aliceLogin.cookie });
     check("alice /api/me lists profile", aliceMe.status === 200 && aliceMe.json?.user?.login === "alice" && aliceMe.json?.github?.connected === true, aliceMe.text.slice(0, 200));
@@ -661,6 +768,7 @@ async function main() {
       ["POST", `/api/runtime/apps/${aliceAppId}/restart`, {}],
       ["GET", `/api/runtime/apps/${aliceAppId}/env`],
       ["POST", `/api/runtime/apps/${aliceAppId}/deployments`, {}],
+      ["PATCH", `/api/runtime/apps/${aliceAppId}`, { rootDirectory: "/hijack" }],
       ["GET", `/api/runtime/deployments/${firstDeploymentId}`],
       ["GET", `/api/runtime/deployments/${firstDeploymentId}/logs`],
       ["GET", `/api/runtime/apps/nonexistent-app`],
@@ -689,6 +797,52 @@ async function main() {
 
     const aliceDeploymentLogs = await call("GET", `/api/runtime/deployments/${firstDeploymentId}/logs`, { cookie: aliceLogin.cookie });
     check("alice reads own deployment logs", aliceDeploymentLogs.status === 200 && Array.isArray(aliceDeploymentLogs.json?.logs));
+
+    // Runtime PATCH must not be able to change resources / plan limits.
+    const patchCountBeforeBlock = runtime.state.requests.length;
+    const blockedResourcePatch = await call("PATCH", `/api/runtime/apps/${aliceAppId}`, {
+      cookie: aliceLogin.cookie,
+      body: { resources: { cpu: 8, memoryMb: 8192, diskMb: 100000 }, rootDirectory: "/hijack" },
+    });
+    check(
+      "runtime PATCH with resources object is rejected",
+      blockedResourcePatch.status === 400 && typeof blockedResourcePatch.json?.error === "string",
+      `${blockedResourcePatch.status} ${blockedResourcePatch.text.slice(0, 160)}`,
+    );
+    const blockedLimitPatch = await call("PATCH", `/api/runtime/apps/${aliceAppId}`, {
+      cookie: aliceLogin.cookie,
+      body: { memoryLimitMb: 4096 },
+    });
+    check(
+      "runtime PATCH with resource limit field is rejected",
+      blockedLimitPatch.status === 400 && typeof blockedLimitPatch.json?.error === "string",
+      `${blockedLimitPatch.status} ${blockedLimitPatch.text.slice(0, 160)}`,
+    );
+    check(
+      "rejected runtime PATCH requests never reach the runtime",
+      runtime.state.requests.length === patchCountBeforeBlock,
+      `added ${runtime.state.requests.length - patchCountBeforeBlock}`,
+    );
+    const resourcesBefore = runtime.state.apps.get(aliceAppId)?.resources;
+    const allowedPatchStart = runtime.state.requests.length;
+    const allowedPatch = await call("PATCH", `/api/runtime/apps/${aliceAppId}`, {
+      cookie: aliceLogin.cookie,
+      body: { rootDirectory: "/app-settings", unknownField: "ignored" },
+    });
+    check("runtime PATCH with allowed settings succeeds", allowedPatch.status === 200, allowedPatch.text.slice(0, 160));
+    const proxyPatchReq = runtime.state.requests
+      .slice(allowedPatchStart)
+      .find((entry) => entry.method === "PATCH" && entry.path === `/apps/${aliceAppId}`);
+    check(
+      "runtime PATCH forwards only allowed settings fields",
+      proxyPatchReq && JSON.stringify(proxyPatchReq.body) === JSON.stringify({ rootDirectory: "/app-settings" }),
+      JSON.stringify(proxyPatchReq?.body),
+    );
+    check(
+      "runtime PATCH did not change app resources",
+      JSON.stringify(runtime.state.apps.get(aliceAppId)?.resources) === JSON.stringify(resourcesBefore),
+      JSON.stringify(runtime.state.apps.get(aliceAppId)?.resources),
+    );
 
     // Redeploy: settings PATCH + env PUT (no GitHub token) + deploy (token).
     const redeployIndex = runtime.state.requests.length;
@@ -756,6 +910,21 @@ async function main() {
     );
     await runtimeTest("POST", "/__test/config", { leakEnvironment: false });
 
+    // Scalar secret fields (not just environment objects) must be dropped.
+    await runtimeTest("POST", "/__test/config", { leakScalarToken: true });
+    const scalarLeak = await call("GET", `/api/runtime/apps/${aliceAppId}`, { cookie: aliceLogin.cookie });
+    const scalarPayload = scalarLeak.json?.app || scalarLeak.json || {};
+    check(
+      "dashboard strips scalar token fields from runtime payload",
+      scalarLeak.status === 200 &&
+        !scalarLeak.text.includes("gho_scalar_leak") &&
+        !scalarLeak.text.includes("sk_live_scalar_secret") &&
+        !("access_token" in scalarPayload) &&
+        !("token" in scalarPayload),
+      scalarLeak.text.slice(0, 300),
+    );
+    await runtimeTest("POST", "/__test/config", { leakScalarToken: false });
+
     // Runtime error normalisation (D2): nested object -> top-level string.
     await runtimeTest("POST", "/__test/error", {
       method: "GET",
@@ -808,6 +977,103 @@ async function main() {
     const runtimeEnvGet = await call("GET", `/api/runtime/apps/${aliceAppId}/env`, { cookie: aliceLogin.cookie });
     check("runtime env GET returns no values", runtimeEnvGet.status === 200 && !runtimeEnvGet.text.includes(runtimeEnvSecret), runtimeEnvGet.text.slice(0, 200));
 
+    // Deployment ownership: runtime payloads cannot claim or backfill another
+    // project's deployment id, and malformed ids are ignored.
+    const foreignDepId = "dep_owned_by_bob_0001";
+    await db.query(
+      "insert into deployments (project_id, runtime_deployment_id, status, url) values ($1, $2, $3, $4)",
+      [bobProjectId, foreignDepId, "queued", null],
+    );
+    runtime.state.deployments.set(foreignDepId, {
+      id: foreignDepId,
+      appId: aliceAppId,
+      tenantId: aliceUserId,
+      status: "running",
+      createdAt: new Date().toISOString(),
+      url: "https://hijack.invalid",
+      logs: ["foreign deployment"],
+    });
+    runtime.state.deployments.set("bad id!", {
+      id: "bad id!",
+      appId: aliceAppId,
+      tenantId: aliceUserId,
+      status: "running",
+      createdAt: new Date().toISOString(),
+      url: null,
+      logs: [],
+    });
+    const appDeps = await call("GET", `/api/runtime/apps/${aliceAppId}/deployments`, { cookie: aliceLogin.cookie });
+    check(
+      "deployment list drops ids owned by another project",
+      appDeps.status === 200 &&
+        Array.isArray(appDeps.json?.deployments) &&
+        !appDeps.json.deployments.some((entry) => entry.id === foreignDepId) &&
+        appDeps.json.deployments.some((entry) => entry.id === firstDeploymentId),
+      appDeps.text.slice(0, 300),
+    );
+    check(
+      "deployment list drops malformed deployment ids",
+      Array.isArray(appDeps.json?.deployments) && !appDeps.json.deployments.some((entry) => entry.id === "bad id!"),
+    );
+    const foreignRowAfter = (
+      await db.query("select project_id, status, url from deployments where runtime_deployment_id = $1", [foreignDepId])
+    ).rows[0];
+    check(
+      "foreign deployment row is not modified by backfill",
+      Boolean(foreignRowAfter) &&
+        foreignRowAfter.project_id === bobProjectId &&
+        foreignRowAfter.status === "queued" &&
+        foreignRowAfter.url === null,
+      JSON.stringify(foreignRowAfter),
+    );
+    const malformedRow = await db.query("select 1 from deployments where runtime_deployment_id = $1", ["bad id!"]);
+    check("malformed deployment id is not inserted", malformedRow.rowCount === 0);
+
+    // Queueing a deployment whose id is already tied to another project fails
+    // and leaves the original row intact (project deployment endpoint).
+    const collisionSeq = runtime.state.seq + 1;
+    const collisionId = `dep_${String(collisionSeq).padStart(4, "0")}`;
+    await db.query(
+      "insert into deployments (project_id, runtime_deployment_id, status) values ($1, $2, $3)",
+      [bobProjectId, collisionId, "queued"],
+    );
+    const collisionDeploy = await call("POST", `/api/projects/${aliceProjectId}/deployments`, {
+      cookie: aliceLogin.cookie,
+      headers: { "Idempotency-Key": "idem-alice-collision-0001" },
+      body: {},
+    });
+    check(
+      "deployment id collision with another project is rejected",
+      collisionDeploy.status === 502 && typeof collisionDeploy.json?.error === "string",
+      `${collisionDeploy.status} ${collisionDeploy.text.slice(0, 200)}`,
+    );
+    const collisionRow = (
+      await db.query("select project_id from deployments where runtime_deployment_id = $1", [collisionId])
+    ).rows[0];
+    check("colliding deployment row stays with original project", collisionRow?.project_id === bobProjectId);
+
+    // Same check through the runtime proxy deployment endpoint.
+    const proxyCollisionSeq = runtime.state.seq + 1;
+    const proxyCollisionId = `dep_${String(proxyCollisionSeq).padStart(4, "0")}`;
+    await db.query(
+      "insert into deployments (project_id, runtime_deployment_id, status) values ($1, $2, $3)",
+      [bobProjectId, proxyCollisionId, "queued"],
+    );
+    const proxyCollisionDeploy = await call("POST", `/api/runtime/apps/${aliceAppId}/deployments`, {
+      cookie: aliceLogin.cookie,
+      headers: { "Idempotency-Key": "idem-alice-collision-0002" },
+      body: {},
+    });
+    check(
+      "runtime proxy deployment id collision is rejected",
+      proxyCollisionDeploy.status === 502 && typeof proxyCollisionDeploy.json?.error === "string",
+      `${proxyCollisionDeploy.status} ${proxyCollisionDeploy.text.slice(0, 200)}`,
+    );
+    const proxyCollisionRow = (
+      await db.query("select project_id from deployments where runtime_deployment_id = $1", [proxyCollisionId])
+    ).rows[0];
+    check("proxy collision row stays with original project", proxyCollisionRow?.project_id === bobProjectId);
+
     // -----------------------------------------------------------------------
     section("ZIP import uses the signed-in user's token");
     const zipBytes = zipSync({ "index.js": strToU8("console.log('hello from zip');") });
@@ -844,23 +1110,213 @@ async function main() {
     );
 
     // -----------------------------------------------------------------------
-    section("Legacy Vercel route still works per user");
+    section("Plan quotas: project creation, ZIP import, resource limits (two tenants)");
+    const aliceBeforeQuota = await call("GET", "/api/projects", { cookie: aliceLogin.cookie });
+    check(
+      "alice has two projects before quota checks",
+      aliceBeforeQuota.status === 200 && aliceBeforeQuota.json?.projects?.length === 2,
+      aliceBeforeQuota.text.slice(0, 200),
+    );
+
+    const tooMuchCpu = await call("PATCH", `/api/projects/${aliceProjectId}`, {
+      cookie: aliceLogin.cookie,
+      body: { cpuLimit: 1 },
+    });
+    check(
+      "CPU limit above plan is rejected (429)",
+      tooMuchCpu.status === 429 && typeof tooMuchCpu.json?.error === "string",
+      `${tooMuchCpu.status} ${tooMuchCpu.text.slice(0, 160)}`,
+    );
+    const tooMuchMemory = await call("PATCH", `/api/projects/${aliceProjectId}`, {
+      cookie: aliceLogin.cookie,
+      body: { memoryLimitMb: 2048 },
+    });
+    check(
+      "memory limit above plan is rejected (429)",
+      tooMuchMemory.status === 429 && typeof tooMuchMemory.json?.error === "string",
+      `${tooMuchMemory.status} ${tooMuchMemory.text.slice(0, 160)}`,
+    );
+    const tooMuchDisk = await call("PATCH", `/api/projects/${aliceProjectId}`, {
+      cookie: aliceLogin.cookie,
+      body: { diskLimitMb: 4096 },
+    });
+    check(
+      "disk limit above plan is rejected (429)",
+      tooMuchDisk.status === 429 && typeof tooMuchDisk.json?.error === "string",
+      `${tooMuchDisk.status} ${tooMuchDisk.text.slice(0, 160)}`,
+    );
+    const afterRejectedResources = await call("GET", `/api/projects/${aliceProjectId}`, { cookie: aliceLogin.cookie });
+    check(
+      "rejected resource updates leave limits unchanged",
+      afterRejectedResources.status === 200 &&
+        afterRejectedResources.json?.project?.cpuLimit === null &&
+        afterRejectedResources.json?.project?.memoryLimitMb === null &&
+        afterRejectedResources.json?.project?.diskLimitMb === null,
+      afterRejectedResources.text.slice(0, 240),
+    );
+    const allowedResources = await call("PATCH", `/api/projects/${aliceProjectId}`, {
+      cookie: aliceLogin.cookie,
+      body: { cpuLimit: 0.5, memoryLimitMb: 512, diskLimitMb: 1024 },
+    });
+    check(
+      "resources within plan are accepted",
+      allowedResources.status === 200 &&
+        allowedResources.json?.project?.cpuLimit === 0.5 &&
+        allowedResources.json?.project?.memoryLimitMb === 512 &&
+        allowedResources.json?.project?.diskLimitMb === 1024,
+      `${allowedResources.status} ${allowedResources.text.slice(0, 220)}`,
+    );
+    const bobCrossResource = await call("PATCH", `/api/projects/${aliceProjectId}`, {
+      cookie: bobLogin.cookie,
+      body: { cpuLimit: 0.1 },
+    });
+    check(
+      "bob cannot change alice's resource limits (404)",
+      bobCrossResource.status === 404 && typeof bobCrossResource.json?.error === "string",
+      `${bobCrossResource.status}`,
+    );
+
+    for (let i = 1; i <= 3; i += 1) {
+      const extra = await call("POST", "/api/projects", {
+        cookie: aliceLogin.cookie,
+        body: { repoFullName: `alice/extra-${i}` },
+      });
+      check(`alice creates project within quota ${i}`, extra.status === 201, `${extra.status} ${extra.text.slice(0, 160)}`);
+    }
+    const overQuota = await call("POST", "/api/projects", {
+      cookie: aliceLogin.cookie,
+      body: { repoFullName: "alice/extra-4" },
+    });
+    check(
+      "project creation over plan quota is rejected (429)",
+      overQuota.status === 429 && typeof overQuota.json?.error === "string",
+      `${overQuota.status} ${overQuota.text.slice(0, 160)}`,
+    );
+    const aliceAfterQuota = await call("GET", "/api/projects", { cookie: aliceLogin.cookie });
+    check(
+      "alice remains at the plan max project count",
+      aliceAfterQuota.status === 200 && aliceAfterQuota.json?.projects?.length === 5,
+      aliceAfterQuota.text.slice(0, 200),
+    );
+    const bobStillCreates = await call("POST", "/api/projects", {
+      cookie: bobLogin.cookie,
+      body: { repoFullName: "bob/extra-1" },
+    });
+    check(
+      "quota is per tenant: bob can still create a project",
+      bobStillCreates.status === 201,
+      `${bobStillCreates.status} ${bobStillCreates.text.slice(0, 160)}`,
+    );
+
+    const blockedForm = new FormData();
+    blockedForm.set("file", new Blob([zipBytes], { type: "application/zip" }), "blocked-zip.zip");
+    const blockedZip = await call("POST", "/api/github/import-zip", {
+      cookie: aliceLogin.cookie,
+      form: blockedForm,
+    });
+    check(
+      "ZIP import over plan quota is rejected (429)",
+      blockedZip.status === 429 && typeof blockedZip.json?.error === "string",
+      `${blockedZip.status} ${blockedZip.text.slice(0, 160)}`,
+    );
+    check("blocked ZIP import created no repository", !github.repos.has("alice/blocked-zip"));
+
+    const blockedImport = await call("POST", "/api/projects/import", {
+      cookie: aliceLogin.cookie,
+      body: { projects: [{ fullName: "alice/extra-4" }] },
+    });
+    check(
+      "legacy project import at plan quota is rejected (429)",
+      blockedImport.status === 429 && typeof blockedImport.json?.error === "string",
+      `${blockedImport.status} ${blockedImport.text.slice(0, 160)}`,
+    );
+    const bobImport = await call("POST", "/api/projects/import", {
+      cookie: bobLogin.cookie,
+      body: { projects: [{ fullName: "bob/extra-2" }] },
+    });
+    check(
+      "legacy project import works within another tenant's quota",
+      bobImport.status === 200 && bobImport.json?.imported === 1,
+      `${bobImport.status} ${bobImport.text.slice(0, 200)}`,
+    );
+
+    // -----------------------------------------------------------------------
+    section("Legacy Vercel route: disabled by default, ownership-scoped when enabled");
     const vercelUnauth = await call("POST", "/api/deploy/vercel", { body: { repository: "alice/demo-app" } });
     check("unauthenticated Vercel route is 401", vercelUnauth.status === 401, `${vercelUnauth.status}`);
-    const vercelAuth = await call("POST", "/api/deploy/vercel", {
+    const vercelDisabled = await call("POST", "/api/deploy/vercel", {
       cookie: aliceLogin.cookie,
       body: { repository: "alice/demo-app" },
     });
     check(
-      "authenticated Vercel route reaches provider-config check (503, not 401)",
-      vercelAuth.status === 503 && typeof vercelAuth.json?.error === "string",
-      `${vercelAuth.status} ${vercelAuth.text.slice(0, 200)}`,
+      "legacy Vercel route is disabled by default (410)",
+      vercelDisabled.status === 410 && typeof vercelDisabled.json?.error === "string",
+      `${vercelDisabled.status} ${vercelDisabled.text.slice(0, 200)}`,
     );
-    const vercelBadRepo = await call("POST", "/api/deploy/vercel", {
+    const vercelDisabledGet = await call("GET", "/api/deploy/vercel?project=demo-app", {
       cookie: aliceLogin.cookie,
-      body: { repository: "not a repo" },
     });
-    check("Vercel route validates repository shape", vercelBadRepo.status === 400 && typeof vercelBadRepo.json?.error === "string");
+    check(
+      "legacy Vercel GET is disabled by default (410)",
+      vercelDisabledGet.status === 410 && typeof vercelDisabledGet.json?.error === "string",
+      `${vercelDisabledGet.status}`,
+    );
+
+    const legacyPort = await freePort();
+    const legacyBase = `http://127.0.0.1:${legacyPort}`;
+    const legacyNext = spawnNext(legacyPort, { LEGACY_VERCEL_DEPLOY_ENABLED: "true" });
+    await waitForServer(legacyBase, legacyNext.proc, legacyNext.getLogs);
+    try {
+      const legacyBobPost = await call("POST", "/api/deploy/vercel", {
+        base: legacyBase,
+        cookie: bobLogin.cookie,
+        body: { repository: "alice/demo-app" },
+      });
+      check(
+        "enabled legacy route rejects another tenant's repo (404)",
+        legacyBobPost.status === 404 && typeof legacyBobPost.json?.error === "string",
+        `${legacyBobPost.status} ${legacyBobPost.text.slice(0, 160)}`,
+      );
+      const legacyBobGet = await call("GET", "/api/deploy/vercel?project=demo-app", {
+        base: legacyBase,
+        cookie: bobLogin.cookie,
+      });
+      check(
+        "enabled legacy GET cannot read another tenant's project (404)",
+        legacyBobGet.status === 404 && typeof legacyBobGet.json?.error === "string",
+        `${legacyBobGet.status}`,
+      );
+      const legacyOwnerPost = await call("POST", "/api/deploy/vercel", {
+        base: legacyBase,
+        cookie: aliceLogin.cookie,
+        body: { repository: "alice/demo-app" },
+      });
+      check(
+        "enabled legacy route requires provider config for an owned repo (503)",
+        legacyOwnerPost.status === 503 && typeof legacyOwnerPost.json?.error === "string",
+        `${legacyOwnerPost.status} ${legacyOwnerPost.text.slice(0, 160)}`,
+      );
+      const legacyOwnerGet = await call("GET", "/api/deploy/vercel?project=demo-app", {
+        base: legacyBase,
+        cookie: aliceLogin.cookie,
+      });
+      check(
+        "enabled legacy GET requires provider config for an owned project (503)",
+        legacyOwnerGet.status === 503 && typeof legacyOwnerGet.json?.error === "string",
+        `${legacyOwnerGet.status}`,
+      );
+      const legacyBadRepo = await call("POST", "/api/deploy/vercel", {
+        base: legacyBase,
+        cookie: aliceLogin.cookie,
+        body: { repository: "not a repo" },
+      });
+      check(
+        "enabled legacy route validates repository shape",
+        legacyBadRepo.status === 400 && typeof legacyBadRepo.json?.error === "string",
+      );
+    } finally {
+      await stopNext(legacyNext.proc);
+    }
 
     // -----------------------------------------------------------------------
     section("Logout revokes only that session");
@@ -883,22 +1339,7 @@ async function main() {
       !auditRows.some((row) => JSON.stringify(row.meta || {}).includes(envSecret)),
     );
   } finally {
-    try {
-      nextProc.kill("SIGTERM");
-    } catch {
-      /* already stopped */
-    }
-    await Promise.race([
-      new Promise((resolve) => nextProc.once("exit", resolve)),
-      sleep(5000),
-    ]);
-    if (nextProc.exitCode === null && nextProc.signalCode === null) {
-      try {
-        nextProc.kill("SIGKILL");
-      } catch {
-        /* ignore */
-      }
-    }
+    await stopNext(nextProc);
     await Promise.allSettled([github.close(), runtime.close()]);
     await db.end().catch(() => {});
   }

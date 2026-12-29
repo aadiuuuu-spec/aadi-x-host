@@ -86,13 +86,20 @@ Set these in the deployment environment. Never commit real values.
 | `HOSTED_RUNTIME_ENABLED` | Keep `false` until the runtime service exists |
 | `RUNTIME_API_URL` | Runtime API base URL including `/v1` (server-side only) |
 | `RUNTIME_API_TOKEN` | Runtime service credential (server-side only) |
+| `DATABASE_SSL_CA` / `DATABASE_SSL_CA_PATH` | Optional private CA bundle for PostgreSQL TLS |
+| `DATABASE_SSL_MODE` | Set to `disable` only for explicit local TLS opt-out |
+| `LEGACY_VERCEL_DEPLOY_ENABLED` | Disabled by default; enables the legacy route for owned projects only |
 
 Generate `SECRETS_KEY` with `openssl rand -base64 32`. Generate `AUTH_SECRET`
 with at least 32 random characters.
 
-The legacy Vercel adapter route remains in the codebase for compatibility
-(`VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_TEAM_SLUG`), but the new dashboard
-does not call it. It is not the Aadi X Host runtime engine.
+The legacy Vercel adapter route (`/api/deploy/vercel`) is **disabled by
+default** and returns `410` while disabled. It can be re-enabled only with
+`LEGACY_VERCEL_DEPLOY_ENABLED=true` (plus `VERCEL_TOKEN`, optional
+`VERCEL_TEAM_ID`/`VERCEL_TEAM_SLUG`); when enabled it refuses any repository or
+Vercel project not owned by the signed-in user and namespaces Vercel projects by
+the full GitHub `owner/name` to prevent cross-tenant collisions. The new
+dashboard does not call it. It is not the Aadi X Host runtime engine.
 
 ### GitHub OAuth App
 
@@ -187,6 +194,19 @@ RUNTIME_API_TOKEN=dev-token PORT=4020 npm run mock:runtime
   list keys only.
 - Every project/app/deployment lookup is scoped by `owner_id`; cross-tenant ids
   return 404 without leaking existence.
-- The runtime proxy strips secret-bearing fields and redacts log lines.
+- The runtime proxy strips secret-bearing fields (including scalar tokens) and
+  redacts log lines. Runtime PATCH requests can only change settings; resource
+  fields (`resources`, CPU/RAM/disk, plan) are rejected.
+- GitHub OAuth `state` is HMAC-signed and bound to a short-lived HttpOnly
+  browser nonce cookie; the callback rejects missing or mismatched nonces.
+- Plan quotas are enforced server-side for project creation, ZIP/legacy import
+  and CPU/RAM/disk settings (locked transaction per user; `429` over quota).
+- PostgreSQL TLS in production uses full certificate verification
+  (`rejectUnauthorized: true`), with optional private CA via `DATABASE_SSL_CA`.
+- Deployment records validate runtime deployment ids and refuse to insert,
+  update or backfill an id owned by another project.
+- Mutating API requests reject mismatched `Origin` headers; baseline security
+  headers are sent on every response.
+- Legacy `/api/deploy/vercel` is disabled by default (see above).
 - Uploaded ZIP contents are validated and never executed by the dashboard.
 - Runtime workloads must be isolated from each other and from the control panel.

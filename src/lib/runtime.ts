@@ -120,17 +120,22 @@ const SENSITIVE_KEYS: Record<string, true> = {
   access_token: true,
   accessToken: true,
   access_token_enc: true,
+  refresh_token: true,
+  refreshToken: true,
   value_enc: true,
+  client_secret: true,
+  secret: true,
+  token: true,
 };
 
 // Drops secret-bearing fields (env values, tokens) from any runtime payload
-// before it is returned to the browser.
+// before it is returned to the browser. Values are dropped regardless of type.
 export function scrubSecrets(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(scrubSecrets);
   if (!isPlainObject(value)) return value;
   const out: Record<string, unknown> = {};
   for (const [key, inner] of Object.entries(value)) {
-    if (SENSITIVE_KEYS[key] && isPlainObject(inner)) continue;
+    if (SENSITIVE_KEYS[key]) continue;
     out[key] = scrubSecrets(inner);
   }
   return out;

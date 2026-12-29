@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { audit, isApiError, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { jsonError } from "@/lib/errors";
-import { listEnvKeys, serializeProject } from "@/lib/projects";
+import { listEnvKeys, planLimits, serializeProject } from "@/lib/projects";
 import { ownedProject } from "@/lib/ownership";
 import { callRuntime, runtimeConfig, runtimeErrorResponse } from "@/lib/runtime";
 
@@ -44,6 +44,7 @@ export async function PATCH(request: NextRequest, context: Context) {
     return jsonError("Send a JSON object with the fields to update.", 400);
   }
 
+  const limits = await planLimits(user.plan);
   const updates: Record<string, unknown> = {};
   if ("name" in body) {
     const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -77,18 +78,24 @@ export async function PATCH(request: NextRequest, context: Context) {
     if (body.cpuLimit === null) updates.cpu_limit = null;
     else if (typeof body.cpuLimit !== "number" || !Number.isFinite(body.cpuLimit) || body.cpuLimit < 0.1 || body.cpuLimit > 4) {
       return jsonError("CPU limit must be between 0.1 and 4 cores.", 400);
+    } else if (body.cpuLimit > limits.maxCpu) {
+      return jsonError(`CPU limit exceeds your plan maximum of ${limits.maxCpu} cores.`, 429);
     } else updates.cpu_limit = body.cpuLimit;
   }
   if ("memoryLimitMb" in body) {
     if (body.memoryLimitMb === null) updates.memory_limit_mb = null;
     else if (typeof body.memoryLimitMb !== "number" || !Number.isInteger(body.memoryLimitMb) || body.memoryLimitMb < 64 || body.memoryLimitMb > 16384) {
       return jsonError("Memory limit must be between 64 and 16384 MB.", 400);
+    } else if (body.memoryLimitMb > limits.maxMemoryMb) {
+      return jsonError(`Memory limit exceeds your plan maximum of ${limits.maxMemoryMb} MB.`, 429);
     } else updates.memory_limit_mb = body.memoryLimitMb;
   }
   if ("diskLimitMb" in body) {
     if (body.diskLimitMb === null) updates.disk_limit_mb = null;
     else if (typeof body.diskLimitMb !== "number" || !Number.isInteger(body.diskLimitMb) || body.diskLimitMb < 128 || body.diskLimitMb > 102400) {
       return jsonError("Disk limit must be between 128 and 102400 MB.", 400);
+    } else if (body.diskLimitMb > limits.maxDiskMb) {
+      return jsonError(`Disk limit exceeds your plan maximum of ${limits.maxDiskMb} MB.`, 429);
     } else updates.disk_limit_mb = body.diskLimitMb;
   }
 

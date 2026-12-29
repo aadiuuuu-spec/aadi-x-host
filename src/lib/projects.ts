@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import { query, withTransaction } from "@/lib/db";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import type { ProjectRow } from "@/lib/ownership";
@@ -22,16 +23,32 @@ const FALLBACK_LIMITS: PlanLimits = {
   maxConcurrentBuilds: 1,
 };
 
-export async function planLimits(planName: string): Promise<PlanLimits> {
-  const result = await query<{
-    max_apps: number;
-    max_cpu: string;
-    max_memory_mb: number;
-    max_disk_mb: number;
-    max_concurrent_builds: number;
-  }>("select max_apps, max_cpu, max_memory_mb, max_disk_mb, max_concurrent_builds from plans where name = $1", [
-    planName,
-  ]);
+export class QuotaExceededError extends Error {
+  readonly status = 429;
+  constructor(message: string) {
+    super(message);
+    this.name = "QuotaExceededError";
+  }
+}
+
+export async function planLimits(planName: string, client?: PoolClient): Promise<PlanLimits> {
+  const sql =
+    "select max_apps, max_cpu, max_memory_mb, max_disk_mb, max_concurrent_builds from plans where name = $1";
+  const result = client
+    ? await client.query<{
+        max_apps: number;
+        max_cpu: string;
+        max_memory_mb: number;
+        max_disk_mb: number;
+        max_concurrent_builds: number;
+      }>(sql, [planName])
+    : await query<{
+        max_apps: number;
+        max_cpu: string;
+        max_memory_mb: number;
+        max_disk_mb: number;
+        max_concurrent_builds: number;
+      }>(sql, [planName]);
   if (!result.rowCount) return FALLBACK_LIMITS;
   const row = result.rows[0];
   return {
@@ -46,10 +63,68 @@ export async function planLimits(planName: string): Promise<PlanLimits> {
 export async function effectiveLimits(project: ProjectRow, planName: string) {
   const plan = await planLimits(planName);
   return {
-    cpu: project.cpu_limit === null ? plan.maxCpu : Number(project.cpu_limit),
-    memoryMb: project.memory_limit_mb ?? plan.maxMemoryMb,
-    diskMb: project.disk_limit_mb ?? plan.maxDiskMb,
+    cpu: Math.min(project.cpu_limit === null ? plan.maxCpu : Number(project.cpu_limit), plan.maxCpu),
+    memoryMb: Math.min(project.memory_limit_mb ?? plan.maxMemoryMb, plan.maxMemoryMb),
+    diskMb: Math.min(project.disk_limit_mb ?? plan.maxDiskMb, plan.maxDiskMb),
   };
+}
+
+export async function remainingProjectSlots(
+  userId: string,
+  planName: string,
+): Promise<{ limits: PlanLimits; used: number; remaining: number }> {
+  const limits = await planLimits(planName);
+  const result = await query<{ count: number }>("select count(*)::int as count from projects where owner_id = $1", [
+    userId,
+  ]);
+  const used = result.rows[0]?.count ?? 0;
+  return { limits, used, remaining: Math.max(0, limits.maxApps - used) };
+}
+
+export type NewOwnedProject = {
+  userId: string;
+  planName: string;
+  name: string;
+  sourceType: "github" | "zip";
+  repoFullName: string;
+  repoUrl: string;
+  defaultBranch: string;
+  isPrivate: boolean;
+};
+
+// Creates a project inside a transaction that locks the owning user row so
+// concurrent requests cannot exceed the plan's maxApps quota. Returns null
+// when the repository is already present (same semantics as before).
+export async function createOwnedProject(input: NewOwnedProject): Promise<ProjectRow | null> {
+  return withTransaction(async (client) => {
+    await client.query("select id from users where id = $1 for update", [input.userId]);
+    const limits = await planLimits(input.planName, client);
+    const countResult = await client.query<{ count: number }>(
+      "select count(*)::int as count from projects where owner_id = $1",
+      [input.userId],
+    );
+    if ((countResult.rows[0]?.count ?? 0) >= limits.maxApps) {
+      throw new QuotaExceededError(`Project limit reached for your plan (${limits.maxApps} projects).`);
+    }
+    const inserted = await client.query<ProjectRow>(
+      `insert into projects (owner_id, name, source_type, repo_full_name, repo_url, default_branch, is_private)
+       values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (owner_id, repo_full_name) do nothing
+       returning id, owner_id, name, source_type, repo_full_name, repo_url, default_branch, is_private,
+                 runtime, root_directory, build_command, start_command, cpu_limit, memory_limit_mb,
+                 disk_limit_mb, runtime_app_id, created_at, updated_at`,
+      [
+        input.userId,
+        input.name,
+        input.sourceType,
+        input.repoFullName,
+        input.repoUrl,
+        input.defaultBranch,
+        input.isPrivate,
+      ],
+    );
+    return inserted.rowCount ? inserted.rows[0] : null;
+  });
 }
 
 export function serializeProject(row: ProjectRow) {

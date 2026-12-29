@@ -74,6 +74,22 @@ export async function ownedDeployment(
   return result.rowCount ? result.rows[0] : null;
 }
 
+export async function ownedProjectByRepo(userId: string, repoFullName: string): Promise<ProjectRow | null> {
+  const result = await query<ProjectRow>(
+    `select ${PROJECT_COLUMNS} from projects p where lower(p.repo_full_name) = lower($1) and p.owner_id = $2 limit 1`,
+    [repoFullName, userId],
+  );
+  return result.rowCount ? result.rows[0] : null;
+}
+
+export async function ownedProjectRows(userId: string): Promise<ProjectRow[]> {
+  const result = await query<ProjectRow>(
+    `select ${PROJECT_COLUMNS} from projects p where p.owner_id = $1 order by p.created_at desc`,
+    [userId],
+  );
+  return result.rows;
+}
+
 export async function ownedAppIds(userId: string): Promise<string[]> {
   const result = await query<{ runtime_app_id: string | null }>(
     "select runtime_app_id from projects where owner_id = $1 and runtime_app_id is not null",

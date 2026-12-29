@@ -28,6 +28,19 @@ async function readSession(cookie: string, secret: string): Promise<SessionPaylo
   }
 }
 
+function crossSiteRequest(request: NextRequest): boolean {
+  const origin = request.headers.get("origin");
+  if (!origin) return false;
+  try {
+    const originHost = new URL(origin).host;
+    const forwarded = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const host = forwarded || request.headers.get("host");
+    return !host || originHost !== host;
+  } catch {
+    return true;
+  }
+}
+
 export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   if (
@@ -39,6 +52,9 @@ export async function middleware(request: NextRequest) {
     path === "/favicon.ico"
   ) {
     return NextResponse.next();
+  }
+  if (path.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(request.method) && crossSiteRequest(request)) {
+    return NextResponse.json({ error: "Cross-site request blocked." }, { status: 403 });
   }
   const secret = process.env.AUTH_SECRET;
   const cookie = request.cookies.get("aadi_host_session")?.value;

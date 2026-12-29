@@ -5,6 +5,7 @@
 //   node scripts/db-migrate.mjs status
 //   node scripts/db-migrate.mjs down [name]
 import { readdirSync, readFileSync, existsSync } from "node:fs";
+// DATABASE_SSL_CA / DATABASE_SSL_CA_PATH supply an optional private CA bundle.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -19,14 +20,40 @@ if (!url) {
 }
 
 function sslFor(connectionString) {
-  if (/sslmode=/i.test(connectionString)) return undefined;
-  if (process.env.NODE_ENV === "production" && !/localhost|127\.0\.0\.1/.test(connectionString)) {
-    return { rejectUnauthorized: false };
+  let urlMode = null;
+  try {
+    urlMode = new URL(connectionString).searchParams.get("sslmode");
+  } catch {
+    const match = connectionString.match(/[?&]sslmode=([^&#]+)/i);
+    urlMode = match ? decodeURIComponent(match[1]) : null;
   }
-  return undefined;
+  const mode = (process.env.DATABASE_SSL_MODE?.trim() || urlMode || "").toLowerCase();
+  if (mode === "disable" || mode === "off" || mode === "false") return false;
+  const local = /(?:^|[@/])(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/|\?|$)/i.test(connectionString);
+  const productionRemote = process.env.NODE_ENV === "production" && !local;
+  if (!urlMode && !process.env.DATABASE_SSL_MODE?.trim() && !productionRemote) return undefined;
+  const inline = process.env.DATABASE_SSL_CA?.trim();
+  const caPath = process.env.DATABASE_SSL_CA_PATH?.trim();
+  const ca = inline ? inline.replace(/\\n/g, "\n") : caPath ? readFileSync(caPath, "utf8") : undefined;
+  return ca ? { rejectUnauthorized: true, ca } : { rejectUnauthorized: true };
 }
 
-const client = new pg.Client({ connectionString: url, ssl: sslFor(url) });
+// pg lets sslmode in the URL override an explicit ssl option; strip it so our
+// verified TLS config is what actually gets used.
+function withoutSslMode(value) {
+  try {
+    const parsed = new URL(value);
+    if (!parsed.searchParams.has("sslmode")) return value;
+    parsed.searchParams.delete("sslmode");
+    return parsed.toString();
+  } catch {
+    return value
+      .replace(/([?&])sslmode=[^&#]*&?/i, (_match, prefix) => (prefix === "?" ? "?" : "&"))
+      .replace(/[?&]$/, "");
+  }
+}
+
+const client = new pg.Client({ connectionString: withoutSslMode(url), ssl: sslFor(url) });
 
 function listMigrations() {
   if (!existsSync(dir)) return [];

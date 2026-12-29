@@ -116,6 +116,9 @@ export async function POST(request: NextRequest, context: Context) {
   if (!deploymentId) return jsonError("The hosting backend did not return a deployment id.", 502);
 
   const row = await recordDeployment(project.id, deploymentId, deployed.json);
+  if (!row) {
+    return jsonError("The hosting backend returned a deployment id that belongs to another project.", 502);
+  }
   await audit(user.id, "project.deployment.queued", "deployment", row.id, {
     projectId: project.id,
     runtimeDeploymentId: deploymentId,

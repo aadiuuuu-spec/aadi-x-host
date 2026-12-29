@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { audit, getGitHubToken, isApiError, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { jsonError } from "@/lib/errors";
-import { serializeProject } from "@/lib/projects";
+import { createOwnedProject, QuotaExceededError, serializeProject } from "@/lib/projects";
 import type { ProjectRow } from "@/lib/ownership";
 
 export const runtime = "nodejs";
@@ -68,28 +68,24 @@ export async function POST(request: NextRequest) {
   }
 
   const sourceType = body?.sourceType === "zip" ? "zip" : "github";
-  const inserted = await query<ProjectRow>(
-    `insert into projects (owner_id, name, source_type, repo_full_name, repo_url, default_branch, is_private)
-     values ($1, $2, $3, $4, $5, $6, $7)
-     on conflict (owner_id, repo_full_name) do nothing
-     returning id, owner_id, name, source_type, repo_full_name, repo_url, default_branch, is_private,
-               runtime, root_directory, build_command, start_command, cpu_limit, memory_limit_mb,
-               disk_limit_mb, runtime_app_id, created_at, updated_at`,
-    [
-      user.id,
-      repo.name.slice(0, 100),
+  try {
+    const project = await createOwnedProject({
+      userId: user.id,
+      planName: user.plan,
+      name: repo.name.slice(0, 100),
       sourceType,
-      repo.full_name,
-      repo.html_url || `https://github.com/${repo.full_name}`,
-      repo.default_branch || "main",
-      repo.private === true,
-    ],
-  );
-  if (!inserted.rowCount) {
-    return jsonError("This repository is already in your workspace.", 409);
+      repoFullName: repo.full_name,
+      repoUrl: repo.html_url || `https://github.com/${repo.full_name}`,
+      defaultBranch: repo.default_branch || "main",
+      isPrivate: repo.private === true,
+    });
+    if (!project) {
+      return jsonError("This repository is already in your workspace.", 409);
+    }
+    await audit(user.id, "project.created", "project", project.id, { repo: repo.full_name });
+    return NextResponse.json({ project: serializeProject(project) }, { status: 201 });
+  } catch (error) {
+    if (error instanceof QuotaExceededError) return jsonError(error.message, 429);
+    throw error;
   }
-
-  const project = inserted.rows[0];
-  await audit(user.id, "project.created", "project", project.id, { repo: repo.full_name });
-  return NextResponse.json({ project: serializeProject(project) }, { status: 201 });
 }

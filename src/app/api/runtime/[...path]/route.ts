@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { audit, getGitHubToken, isApiError, requireUser } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { jsonError, messageOf } from "@/lib/errors";
-import { recordDeployment, runtimeDeploymentId, syncDeployment } from "@/lib/deployments";
+import { isRuntimeDeploymentId, recordDeployment, runtimeDeploymentId, syncDeployment } from "@/lib/deployments";
 import { loadEnvForProject, replaceEnvVars, validateEnvMap } from "@/lib/projects";
 import { ownedAppIds, ownedDeployment, ownedProjectByApp } from "@/lib/ownership";
 import {
@@ -22,6 +22,31 @@ export const maxDuration = 30;
 
 type Context = { params: Promise<{ path: string[] }> };
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const PATCH_SETTINGS = ["rootDirectory", "buildCommand", "startCommand", "runtime"] as const;
+const RESOURCE_FIELDS: Record<string, true> = {
+  resources: true,
+  cpu: true,
+  cpulimit: true,
+  cpu_limit: true,
+  memory: true,
+  memorymb: true,
+  memorylimit: true,
+  memorylimitmb: true,
+  memory_limit_mb: true,
+  disk: true,
+  diskmb: true,
+  disklimit: true,
+  disklimitmb: true,
+  disk_limit_mb: true,
+  storage: true,
+  ram: true,
+  plan: true,
+  plans: true,
+  limit: true,
+  limits: true,
+  quota: true,
+  quotas: true,
+};
 
 function allowed(method: string, parts: string[]) {
   const p = parts.join("/");
@@ -81,8 +106,25 @@ async function proxy(request: NextRequest, context: Context) {
       bodyJson = {};
     }
     if (isPlainObject(bodyJson)) {
+      const plain: Record<string, unknown> = bodyJson;
       // Environment values are never accepted through PATCH or app creation.
-      if (method === "PATCH") delete bodyJson.environment;
+      if (method === "PATCH") delete plain.environment;
+      if (method === "PATCH" && /^apps\/[^/]+$/.test(joined)) {
+        const keys = Object.keys(plain);
+        if (keys.some((key) => RESOURCE_FIELDS[key.toLowerCase()])) {
+          return jsonError("Resource limits cannot be changed through the runtime API.", 400);
+        }
+        const sanitized: Record<string, unknown> = {};
+        for (const key of PATCH_SETTINGS) {
+          if (key in plain) sanitized[key] = plain[key];
+        }
+        bodyJson = sanitized;
+      }
+      // Deployment bodies only accept an optional commit sha.
+      if (method === "POST" && /^apps\/[^/]+\/deployments$/.test(joined)) {
+        const commit = plain.commit;
+        bodyJson = typeof commit === "string" && commit.length <= 200 ? { commit } : {};
+      }
     }
   }
 
@@ -168,23 +210,44 @@ async function proxy(request: NextRequest, context: Context) {
   }
 
   // Backfill deployment rows so /deployments/{id} ownership checks always resolve.
+  // Entries with invalid ids or ids already linked to another project are dropped.
   if (appId && project && method === "GET" && /\/deployments$/.test(joined) && isPlainObject(payload)) {
     const listed = Array.isArray(payload.deployments) ? payload.deployments.slice(0, 100) : [];
+    const candidateIds = listed
+      .map((entry) => (isPlainObject(entry) && isRuntimeDeploymentId(entry.id) ? entry.id : null))
+      .filter((id): id is string => Boolean(id));
+    const claims = new Map<string, string>();
+    if (candidateIds.length > 0) {
+      const existing = await query<{ runtime_deployment_id: string; project_id: string }>(
+        "select runtime_deployment_id, project_id from deployments where runtime_deployment_id = any($1::text[])",
+        [candidateIds],
+      );
+      for (const row of existing.rows) claims.set(row.runtime_deployment_id, row.project_id);
+    }
+    const kept: unknown[] = [];
     for (const entry of listed) {
-      if (!isPlainObject(entry) || typeof entry.id !== "string") continue;
+      if (!isPlainObject(entry) || !isRuntimeDeploymentId(entry.id)) continue;
+      const ownerProjectId = claims.get(entry.id);
+      if (ownerProjectId && ownerProjectId !== project.id) continue;
+      kept.push(entry);
       await recordDeployment(project.id, entry.id, { deployment: entry }).catch(() => null);
     }
+    payload = { ...payload, deployments: kept };
   }
 
   if (appId && project && method === "POST" && /^apps\/[^/]+\/deployments$/.test(joined)) {
     const newDeploymentId = runtimeDeploymentId(payload);
-    if (newDeploymentId) {
-      const row = await recordDeployment(project.id, newDeploymentId, payload);
-      await audit(user.id, "project.deployment.queued", "deployment", row.id, {
-        projectId: project.id,
-        runtimeDeploymentId: newDeploymentId,
-      });
+    if (!newDeploymentId) {
+      return jsonError("The hosting backend did not return a valid deployment id.", 502);
     }
+    const row = await recordDeployment(project.id, newDeploymentId, payload);
+    if (!row) {
+      return jsonError("The hosting backend returned a deployment id that belongs to another project.", 502);
+    }
+    await audit(user.id, "project.deployment.queued", "deployment", row.id, {
+      projectId: project.id,
+      runtimeDeploymentId: newDeploymentId,
+    });
   }
 
   if (depId && method === "GET" && /^deployments\/[^/]+$/.test(joined)) {

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { audit, getGitHubToken, isApiError, requireUser } from "@/lib/auth";
-import { query } from "@/lib/db";
 import { jsonError } from "@/lib/errors";
+import { createOwnedProject, QuotaExceededError, remainingProjectSlots } from "@/lib/projects";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,7 +15,8 @@ function githubApiBase() {
 
 // One-time importer for the legacy browser project list
 // (localStorage["aadi-host-projects"]). Each repository is re-verified with the
-// signed-in user's GitHub token before a row is created.
+// signed-in user's GitHub token before a row is created, and the plan's
+// maxApps quota is enforced inside the same locked transaction as creation.
 export async function POST(request: NextRequest) {
   const user = await requireUser();
   if (isApiError(user)) return user;
@@ -27,9 +28,16 @@ export async function POST(request: NextRequest) {
   if (!body || !Array.isArray(body.projects)) {
     return jsonError("Send { projects: [{ fullName }] } to import.", 400);
   }
-  const items = body.projects.slice(0, MAX_IMPORT);
+
+  const slots = await remainingProjectSlots(user.id, user.plan);
+  if (slots.remaining <= 0) {
+    return jsonError(`Project limit reached for your plan (${slots.limits.maxApps} projects).`, 429);
+  }
+
+  const items = body.projects.slice(0, Math.min(MAX_IMPORT, slots.remaining));
   let imported = 0;
   let skipped = 0;
+  let quotaReached = false;
 
   for (const item of items) {
     const fullName = item && typeof item === "object" && "fullName" in item ? item.fullName : undefined;
@@ -60,17 +68,29 @@ export async function POST(request: NextRequest) {
       skipped += 1;
       continue;
     }
-    const inserted = await query(
-      `insert into projects (owner_id, name, source_type, repo_full_name, repo_url, default_branch, is_private)
-       values ($1, $2, 'github', $3, $4, $5, $6)
-       on conflict (owner_id, repo_full_name) do nothing
-       returning id`,
-      [user.id, repo.name.slice(0, 100), repo.full_name, repo.html_url || `https://github.com/${repo.full_name}`, repo.default_branch || "main", repo.private === true],
-    );
-    if (inserted.rowCount) imported += 1;
-    else skipped += 1;
+    try {
+      const project = await createOwnedProject({
+        userId: user.id,
+        planName: user.plan,
+        name: repo.name.slice(0, 100),
+        sourceType: "github",
+        repoFullName: repo.full_name,
+        repoUrl: repo.html_url || `https://github.com/${repo.full_name}`,
+        defaultBranch: repo.default_branch || "main",
+        isPrivate: repo.private === true,
+      });
+      if (project) imported += 1;
+      else skipped += 1;
+    } catch (error) {
+      if (error instanceof QuotaExceededError) {
+        quotaReached = true;
+        break;
+      }
+      throw error;
+    }
   }
 
-  await audit(user.id, "project.imported", "user", user.id, { imported, skipped });
-  return NextResponse.json({ imported, skipped });
+  const notAttempted = body.projects.length - items.length;
+  await audit(user.id, "project.imported", "user", user.id, { imported, skipped, quotaReached });
+  return NextResponse.json({ imported, skipped, quotaReached, notAttempted: Math.max(0, notAttempted) });
 }
