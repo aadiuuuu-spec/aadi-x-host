@@ -24,7 +24,7 @@ function clearStateCookie(response: NextResponse) {
 function errorSummary(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   return message
-    .replace(/(access_token|client_secret|token|authorization)\\s*[:=]\\s*[^\\s,;]+/gi, "$1=[redacted]")
+    .replace(/(access_token|client_secret|token|authorization)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
     .slice(0, 500);
 }
 
