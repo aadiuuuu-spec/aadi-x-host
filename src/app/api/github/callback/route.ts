@@ -121,6 +121,10 @@ export async function GET(request: NextRequest) {
     if (typeof profile.id !== "number" || typeof profile.login !== "string" || !profile.login) {
       throw new Error("GitHub returned an invalid account profile");
     }
+    const ownerLogin = (process.env.PRIVATE_OWNER_LOGIN || "aadiuuuu-spec").trim().toLowerCase();
+    if (profile.login.toLowerCase() !== ownerLogin) {
+      return clearStateCookie(jsonError("This workspace is private. Sign in with the configured owner GitHub account.", 403));
+    }
 
     stage = "database_user_upsert";
     const user = await upsertUserFromGitHub({
