@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { audit, isApiError, requireUser } from "@/lib/auth";
-import { query } from "@/lib/db";
+import { withTransaction } from "@/lib/db";
 import { jsonError } from "@/lib/errors";
 import {
   BOT_TOKEN_PATTERN,
@@ -60,35 +60,41 @@ export async function POST(request: NextRequest) {
   });
   if (typeof source === "string") return jsonError(source, 400);
 
-  const used = await query<{ count: number }>(
-    "select count(*)::int as count from hosted_bots where owner_id = $1",
-    [user.id],
-  );
-  const max = botSlots();
-  if (used.rows[0].count >= max) {
+  const max = Math.min(3, botSlots());
+  const result = await withTransaction(async (client) => {
+    // Serialize slot allocation so concurrent requests cannot exceed the global cap.
+    await client.query("select pg_advisory_xact_lock(hashtext('aadi-x-host-private-bot-slots'))");
+    const used = await client.query<{ count: number }>(
+      "select count(*)::int as count from hosted_bots",
+    );
+    if (used.rows[0].count >= max) {
+      return { full: true as const, used: used.rows[0].count };
+    }
+    const inserted = await client.query<BotRow>(
+      `insert into hosted_bots (owner_id, name, purpose, source_type, repo_url, source_zip, source_zip_name, source_zip_size, bot_token_enc)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       returning ${BOT_COLUMNS}`,
+      [
+        user.id,
+        name,
+        purpose,
+        source.kind,
+        source.kind === "repo" ? source.repoUrl : "",
+        source.kind === "zip" ? source.zip : null,
+        source.kind === "zip" ? source.zipName : null,
+        source.kind === "zip" ? source.zip.length : null,
+        encryptBotToken(user.id, token),
+      ],
+    );
+    return { full: false as const, used: used.rows[0].count + 1, bot: inserted.rows[0] };
+  });
+  if (result.full) {
     return jsonError(`All ${max} bot slots are in use. Remove one before adding another.`, 429);
   }
-
-  const inserted = await query<BotRow>(
-    `insert into hosted_bots (owner_id, name, purpose, source_type, repo_url, source_zip, source_zip_name, source_zip_size, bot_token_enc)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     returning ${BOT_COLUMNS}`,
-    [
-      user.id,
-      name,
-      purpose,
-      source.kind,
-      source.kind === "repo" ? source.repoUrl : "",
-      source.kind === "zip" ? source.zip : null,
-      source.kind === "zip" ? source.zipName : null,
-      source.kind === "zip" ? source.zip.length : null,
-      encryptBotToken(user.id, token),
-    ],
-  );
-  const bot = inserted.rows[0];
+  const bot = result.bot;
   await audit(user.id, "bot.created", "bot", bot.id, { name, source: source.kind });
   return NextResponse.json(
-    { bot: serializeBot(bot), slots: { used: used.rows[0].count + 1, max, free: Math.max(0, max - used.rows[0].count - 1) } },
+    { bot: serializeBot(bot), slots: { used: result.used, max, free: Math.max(0, max - result.used) } },
     { status: 201 },
   );
 }
