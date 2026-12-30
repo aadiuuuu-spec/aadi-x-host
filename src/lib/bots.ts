@@ -14,14 +14,10 @@ export function botSlots(): number {
   return Number.isInteger(raw) && raw > 0 && raw <= 20 ? raw : 3;
 }
 
-// Default owner is the repo owner; override with BOT_PANEL_OWNERS=login1,login2.
+// The bot panel is intentionally single-owner; admin roles do not bypass this gate.
 export function botPanelAllowed(user: { login: string; role: string }): boolean {
-  if (user.role === "admin") return true;
-  const list = (process.env.BOT_PANEL_OWNERS || "aadiuuuu-spec")
-    .split(",")
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean);
-  return list.includes(user.login.toLowerCase());
+  const ownerLogin = (process.env.PRIVATE_OWNER_LOGIN || "aadiuuuu-spec").trim().toLowerCase();
+  return Boolean(ownerLogin) && user.login.toLowerCase() === ownerLogin;
 }
 
 export type BotRow = {
