@@ -50,6 +50,27 @@ The dashboard and the runtime engine are separate systems:
 - Honest pending states: the UI does not invent deployments, uptime, resource
   usage or successful runtime actions.
 
+## Telegram bot hosting panel
+
+`/bots` is a private panel (owner logins and admins only) for queuing Telegram
+bots that are deployed from the hosting side. Each account gets 3 slots
+(`BOT_SLOTS`).
+
+- Submit a bot: name, optional description, source (GitHub repo link, ZIP up
+  to 4 MB, or no source) and the bot token from @BotFather.
+- Tokens are encrypted with `SECRETS_KEY` (AES-256-GCM, AAD `bot_token:<user_id>`)
+  and are never returned in list responses; the "Copy token" button fetches one
+  on demand.
+- The panel tracks status (`queued → deploying → running → stopped → failed`),
+  a free-form note (live URL / bot username), and the last deploy time.
+- Removing an entry frees its slot. Uploaded ZIPs can be downloaded again from
+  the card.
+
+Apply `migrations/0002_bot_hosting.sql` with `npm run db:migrate` before using
+the page. If the page says the panel is not enabled, set `BOT_PANEL_OWNERS` to
+your GitHub login (comma-separated) or sign in as an admin
+(`BOOTSTRAP_ADMIN_LOGIN`).
+
 ## Runtime integration
 
 Read [docs/runtime-api.md](docs/runtime-api.md) for the locked v1 contract.
@@ -89,6 +110,8 @@ Set these in the deployment environment. Never commit real values.
 | `DATABASE_SSL_CA` / `DATABASE_SSL_CA_PATH` | Optional private CA bundle for PostgreSQL TLS |
 | `DATABASE_SSL_MODE` | Set to `disable` only for explicit local TLS opt-out |
 | `LEGACY_VERCEL_DEPLOY_ENABLED` | Disabled by default; enables the legacy route for owned projects only |
+| `BOT_PANEL_OWNERS` | Comma-separated GitHub logins allowed to use `/bots` (defaults to `aadiuuuu-spec`; admins always allowed) |
+| `BOT_SLOTS` | Number of bot hosting slots per account (default `3`, max `20`) |
 
 Generate `SECRETS_KEY` with `openssl rand -base64 32`. Generate `AUTH_SECRET`
 with at least 32 random characters.

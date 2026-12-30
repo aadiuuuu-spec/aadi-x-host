@@ -135,3 +135,40 @@ export async function POST(request: NextRequest, context: Context) {
     { status: 202 },
   );
 }
+
+type ProjectDeploymentRow = {
+  runtime_deployment_id: string;
+  status: string;
+  url: string | null;
+  error: string | null;
+  created_at: Date;
+  updated_at: Date;
+};
+
+export async function GET(_request: NextRequest, context: Context) {
+  const user = await requireUser();
+  if (isApiError(user)) return user;
+  const { id } = await context.params;
+  const project = await ownedProject(user.id, id);
+  if (!project) return jsonError("Project not found.", 404);
+
+  const rows = await query<ProjectDeploymentRow>(
+    `select runtime_deployment_id, status, url, error, created_at, updated_at
+       from deployments
+      where project_id = $1
+      order by created_at desc
+      limit 50`,
+    [project.id],
+  );
+
+  return NextResponse.json({
+    deployments: rows.rows.map((row) => ({
+      id: row.runtime_deployment_id,
+      status: row.status,
+      url: row.url,
+      error: row.error,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    })),
+  });
+}
