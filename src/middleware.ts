@@ -63,6 +63,11 @@ export async function middleware(request: NextRequest) {
     if (path.startsWith("/api/")) return NextResponse.json({ error: "Sign in to continue." }, { status: 401 });
     return NextResponse.redirect(new URL("/login", request.url));
   }
+  const ownerLogin = (process.env.PRIVATE_OWNER_LOGIN || "aadiuuuu-spec").trim().toLowerCase();
+  if (!session.login || session.login.toLowerCase() !== ownerLogin) {
+    if (path.startsWith("/api/")) return NextResponse.json({ error: "This is a private, single-owner workspace." }, { status: 403 });
+    return NextResponse.redirect(new URL("/login?error=private", request.url));
+  }
   return NextResponse.next();
 }
 
